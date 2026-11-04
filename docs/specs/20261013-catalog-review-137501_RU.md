@@ -2,7 +2,7 @@
 
 [Английская версия](20261013-catalog-review-137501.md)
 
-Дата: 2026-10-13. Реализация: [`71fb947`](https://github.com/Realmagnum/hermes-max-integration/commit/71fb947ea7e3ba0c2ffc8dc88b7606e9b879869d), ветка `fix/catalog-review-137501`. Документ фиксирует реализованное поведение и фактическую приёмку; завершение ревью или выпуска не заявляется.
+Дата: 2026-10-13. Реализация: [`71fb947`](https://github.com/Realmagnum/hermes-max-integration/commit/71fb947ea7e3ba0c2ffc8dc88b7606e9b879869d), ветка `fix/catalog-review-137501`. Документ фиксирует реализованное поведение и фактическую приёмку; более поздние сведения о ревью и выпуске приведены в дополнениях ниже.
 
 ## Цель и границы
 
@@ -27,7 +27,7 @@
 | MS-009 | Чистая установка и optional dependencies | Обычный resolver без несовместимых overrides; fixed Playwright/browser revision; честный audit | Minimum/current resolver и pip check проходят; setup fixtures проходят; PyJWT audit содержит14 advisories; полный final base/extras gate не закрыт | Рекомендация 4; `plugin.yaml`, `pyproject.toml`; [Playwright setup](../../tests/test_setup_playwright.py), [CI contracts](../../tests/test_ci_pinned_core.py) | Частично |
 | MS-010 | Запускаются minimum и более поздние pinned Core | Явные Core/Python pins; collection и тесты; validator fallback не скрывает install failure | Полные minimum/current suites проходят; matrix и оба failure guards проверены; final remote CI/audit не подтверждён зелёным | Совместимость CI; [workflow](../../.github/workflows/ci.yml), [CI contracts](../../tests/test_ci_pinned_core.py), [lifecycle](../../tests/test_lifecycle.py) | Частично |
 | MS-011 | Заявляется доставка text/media/approval | Указывать реальный объём доставки; partial attachments и rejected media-only router не считать полным успехом | Реальные registry/router tests; live standalone text+file API readback; live inbound доходит до Core и response dispatch; точное получение пользователем и live approval selection не подтверждены | Release gate; [Core router](../../tests/test_core_send_router.py), [file send](../../tests/test_file_send.py), [wire regressions](../../tests/test_wire_regressions.py) | Частично |
-| MS-012 | Кандидат передаётся на повторное ревью | Каталог закрепляет проверенный immutable SHA; admission/schema/CI и ответ ревьюеру относятся к нему | [Исходный PR](https://github.com/NousResearch/hermes-agent/pull/137501) закрепляет v2.11.0 (`50c7a9a`); schema: 572 записи, upstream checks: 12, exact-SHA admission и test/security matrix пройдены; [ответ опубликован](https://github.com/NousResearch/hermes-agent/pull/137501#issuecomment-6156793138); generic media issue уже существует: [#121864](https://github.com/NousResearch/hermes-agent/issues/121864). PyJWT audit остаётся failed | Публикация каталога; commit `1321548cfe` | Отправлено; повторное ревью ожидает |
+| MS-012 | Кандидат передаётся на повторное ревью | Каталог закрепляет проверенный immutable SHA; admission/schema/CI и ответ ревьюеру относятся к нему | [Исходный PR](https://github.com/NousResearch/hermes-agent/pull/137501) закрепляет v2.11.0 (`50c7a9a`); schema: 572 записи, upstream checks: 12, exact-SHA admission и test/security matrix пройдены; [ответ опубликован](https://github.com/NousResearch/hermes-agent/pull/137501#issuecomment-6156793138); generic media issue уже существует: [#121864](https://github.com/NousResearch/hermes-agent/issues/121864). PyJWT audit остаётся failed | Публикация каталога; commit `1321548cfe` | Завершено: одобрено и слито 2026-10-16 |
 
 ## Существенные уточнения контрактов
 
@@ -82,3 +82,7 @@
 ## Возврат к исходному ревью — 2026-10-14
 
 По уточнению пользователя обновлён исходный PR #137501, чтобы сохранить историю ревью. Commit `1321548cfe` закрепляет релизный SHA, image, README, Core >=0.21.4 и output hook; schema: 572 записи, все 12 upstream checks пройдены. #138075 закрыт как дубликат; #137501 снова Ready. Описание и прежний ответ актуализированы, [уточнение опубликовано](https://github.com/NousResearch/hermes-agent/pull/137501#issuecomment-6156937640). Этот блок заменяет прежнюю схему передачи в новый PR. Решение ревьюера, PyJWT audit и live execution approval остаются ожидающими.
+
+## Дополнение 2026-11-04
+
+[PR #137501](https://github.com/NousResearch/hermes-agent/pull/137501) одобрен и слит 2026-10-16. MS-012 завершён. Прежние утверждения об ожидании выше относятся к историческому состоянию. Текущий audit только плагина и остающиеся audit с Core и живая приёмка approval отражены в [бэклоге](../../BACKLOG_RU.md).
