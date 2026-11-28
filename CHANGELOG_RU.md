@@ -4,6 +4,8 @@
 
 ## [Не выпущено]
 
+- **Typed audio:** WAV/FLAC/M4A проходят существующую подготовку аудио до typed upload, MP3/OGG сохраняют passthrough, итоговый артефакт проверяется повторно. [Контракт](docs/specs/20261128-typed-audio-preparation_RU.md).
+
 - **Получатели вложений:** отрицательные ID без префикса используют `chat_id` при отправке локальных image/file/audio/video и standalone text/media; явные `user:` / `chat:` сохраняются, известный DM chat ID без префикса преобразуется в user ID в адаптере. Upload/readiness/security policies не меняются. [MR-001–004](docs/specs/20261119-media-recipient-routing_RU.md).
 
 - **Расширение диапазона httpx:** потолок `httpx` поднят до `<1` (вместо `<0.29`) в `pyproject.toml` и `plugin.yaml`, предотвращая конфликты при установке плагина, если Hermes Core обновит версию httpx в рамках 0.x.
