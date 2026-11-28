@@ -1,4 +1,5 @@
 """P2: typed child target grammar uses minimum Core's public parser hook."""
+import importlib.util
 import json
 from types import SimpleNamespace
 
@@ -53,7 +54,11 @@ def test_scoped_parser_rejects_invalid_grammar(target, tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         options['parse_target_ref_fn'](target)
 
-    from gateway.outbound.targets import resolve_send_target
+    if importlib.util.find_spec('gateway.outbound') is not None:
+        from gateway.outbound.targets import resolve_send_target
+    else:
+        from tools.send_message_tool import resolve_send_target
+
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
