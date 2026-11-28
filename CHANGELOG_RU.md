@@ -4,6 +4,8 @@
 
 ## [Не выпущено]
 
+- **Typed destinations:** явные namespace `chat:` / `user:`, включая положительные chat ID, сохраняются через публичный парсер Core без обхода авторизации. [Контракт](docs/specs/20261128-typed-destination-parser_RU.md).
+
 - **Typed audio:** WAV/FLAC/M4A проходят существующую подготовку аудио до typed upload, MP3/OGG сохраняют passthrough, итоговый артефакт проверяется повторно. [Контракт](docs/specs/20261128-typed-audio-preparation_RU.md).
 
 - **Получатели вложений:** отрицательные ID без префикса используют `chat_id` при отправке локальных image/file/audio/video и standalone text/media; явные `user:` / `chat:` сохраняются, известный DM chat ID без префикса преобразуется в user ID в адаптере. Upload/readiness/security policies не меняются. [MR-001–004](docs/specs/20261119-media-recipient-routing_RU.md).

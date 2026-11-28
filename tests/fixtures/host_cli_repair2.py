@@ -34,7 +34,7 @@ def record(data):
 egress.relay_routed_platform = lambda name: name == 'max'
 def provenance(name):
     record({'policy_snapshot': name})
-    return {'-42'}
+    return set(os.environ.get('MAX_PROBE_ALLOWED_TARGETS', '-42').split(','))
 egress.attested_relay_targets = provenance
 from gateway.session_context import set_session_vars
 

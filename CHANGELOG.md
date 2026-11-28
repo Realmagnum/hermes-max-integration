@@ -4,6 +4,8 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [Unreleased]
 
+- **Typed destinations:** preserve explicit `chat:` / `user:` namespaces through the public Core parser, including positive chat IDs, without bypassing authorization. [Contract](docs/specs/20261128-typed-destination-parser.md).
+
 - **Typed audio:** normalize WAV/FLAC/M4A through the existing audio preparation before typed upload, retain MP3/OGG passthrough and recheck the resulting artifact. [Contract](docs/specs/20261128-typed-audio-preparation.md).
 
 - **Media recipients:** route bare negative IDs through `chat_id` in local image/file/audio/video sends and standalone text/media sends; preserve explicit `user:` / `chat:` targets and resolve known bare DM chat IDs in the adapter. Upload/readiness/security policies are unchanged. [MR-001–004](docs/specs/20261119-media-recipient-routing.md).
