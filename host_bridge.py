@@ -5,6 +5,7 @@ import base64
 import binascii
 import json
 import os
+import re
 import selectors
 import stat
 import subprocess
@@ -131,7 +132,16 @@ def registration_options():
             return {**result, 'platform': 'max', 'chat_id': str(chat_id)}
         except (ValueError, TypeError, OSError):
             return {'error': 'Invalid typed MAX v1 request; not sent', 'retryable': False}
-    return {'send_message_handler': handle}
+    def parse_target_ref(target_ref):
+        # Minimum Core's public authoritative hook, not the newer syntax hint.
+        # Preserve the namespace (especially positive chat IDs) for both Core
+        # authorization and the sender. Reject invalid input rather than letting
+        # Core's numeric/directory fallback silently reinterpret it.
+        if not isinstance(target_ref, str) or not re.fullmatch(r'(?:(?:chat|user):)?-?[0-9]{1,20}', target_ref):
+            raise ValueError('Invalid explicit MAX typed destination')
+        return target_ref, None
+
+    return {'send_message_handler': handle, 'parse_target_ref_fn': parse_target_ref}
 
 
 def setup_cli(parser):

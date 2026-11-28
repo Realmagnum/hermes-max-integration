@@ -117,12 +117,14 @@ def _transcode_to_opus_ogg(src: str, dst: str) -> bool:
         return False
 
 
-def normalize_audio_for_max(path: str) -> str:
+def normalize_audio_for_max(path: str, *, output_dir: str | None = None) -> str:
     """Return a path whose audio container the Max CDN accepts.
 
     Idempotent: ogg/mp3 pass through unchanged (same file, same bytes);
     other containers are transcoded to a NEW ``.ogg`` file next to the
-    source (the CDN decides the format from the uploaded filename, so the
+    source, or into the caller-owned ``output_dir`` when supplied. The
+    output directory must be private and retained until conversion completes.
+    (The CDN decides the format from the uploaded filename, so the
     extension must be honest — an in-place transcode of a ``.wav`` path
     still 415s). On any failure the original file is left untouched and
     returned, so the caller can still try.
@@ -132,7 +134,8 @@ def normalize_audio_for_max(path: str) -> str:
         return path
 
     src = Path(path)
-    dst = src.with_suffix(".ogg")
+    # Typed callers own a private temporary directory: never overwrite a sibling.
+    dst = Path(output_dir) / "normalized.ogg" if output_dir is not None else src.with_suffix(".ogg")
     try:
         if not _transcode_to_opus_ogg(path, str(dst)):
             return path

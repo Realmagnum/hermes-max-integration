@@ -8,7 +8,8 @@ import math
 import os
 import re
 import stat
-from contextlib import nullcontext
+import tempfile
+from contextlib import ExitStack, nullcontext
 from urllib.parse import urlsplit
 
 import httpx
@@ -264,8 +265,31 @@ async def send_to_resolved(body, target, token):
                         raise ValueError("notify=false requires confirmed DM/group; channel or unknown target refused")
             for i, item in enumerate(body["attachments"]):
                 if "path" in item:
-                    with operations[i].bind():
-                        uploaded = await instance._upload(item["path"], item["type"])
+                    with operations[i].bind(), ExitStack() as artifacts:
+                        path = item["path"]
+                        if item["type"] == "audio":
+                            operations[i].begin("normalize")
+                            from .mixins.media_upload import normalize_audio_for_max
+                            folder = artifacts.enter_context(tempfile.TemporaryDirectory(prefix="max-typed-audio-"))
+                            conversion = asyncio.create_task(asyncio.to_thread(normalize_audio_for_max, path, output_dir=folder))
+                            try:
+                                path = await asyncio.shield(conversion)
+                            except asyncio.CancelledError:
+                                # Cancellation cannot stop ffmpeg/the worker. Keep its
+                                # directory owned until it exits, then propagate cancellation.
+                                while not conversion.done():
+                                    try:
+                                        await asyncio.shield(conversion)
+                                    except asyncio.CancelledError:
+                                        continue
+                                conversion.result()
+                                raise
+                            # The generated artifact is a new file-safety boundary.
+                            raise_if_read_blocked(path)
+                            info = await asyncio.to_thread(os.stat, path)
+                            if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+                                raise ValueError("Expected a non-empty regular normalized audio file")
+                        uploaded = await instance._upload(path, item["type"])
                     if not uploaded:
                         return json.dumps({"error": "Upload failed; message not sent", "retryable": False})
                     body["attachments"][i] = {"type": item["type"], "payload": {"token": uploaded}}
