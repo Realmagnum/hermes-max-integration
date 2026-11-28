@@ -6,7 +6,9 @@ import json
 import os
 import queue
 import stat
+import sys
 import threading
+from types import ModuleType
 from contextvars import copy_context
 from pathlib import Path
 from urllib.parse import urlparse
@@ -25,7 +27,22 @@ RESPONSE_LIMIT = 64 * 1024
 IO_WAIT = 10.0
 # Includes admission, blocked open/read/close, and live upload workers. No queue/reaper.
 IO_CAPACITY = 4
-_IO_SLOTS = threading.BoundedSemaphore(IO_CAPACITY)
+def _process_io_slots():
+    # Core evicts hermes_plugins.<slug> and all children on every directory load.
+    # Publish outside that tree (also shared by direct imports/profile aliases).
+    # setdefault atomically selects a fully initialized lock holder, even when
+    # different module generations execute concurrently. Never replace its slots:
+    # cancelled callers may still have workers blocked in open/read/close.
+    candidate = ModuleType("_hermes_max_upload_io_state")
+    candidate.lock = threading.Lock()
+    state = sys.modules.setdefault(candidate.__name__, candidate)
+    with state.lock:
+        if not hasattr(state, "slots"):
+            state.slots = threading.BoundedSemaphore(IO_CAPACITY)
+        return state.slots
+
+
+_IO_SLOTS = _process_io_slots()
 
 
 def _start_owned(target, name):
