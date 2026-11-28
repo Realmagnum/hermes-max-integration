@@ -205,7 +205,7 @@ async def send_attachments(args, **kwargs):
 def _stat_media_source(path):
     # Reuse the existing preflight worker; no additional file read/stat/task.
     identify_media_source(path)
-    return os.stat(path)
+    return os.lstat(path)
 
 
 def _copy_send_diagnostics(shared, operations):
@@ -268,6 +268,10 @@ async def send_to_resolved(body, target, token):
                     with operations[i].bind(), ExitStack() as artifacts:
                         path = item["path"]
                         if item["type"] == "audio":
+                            # Admission applies to the source too, not just its smaller
+                            # normalized artifact. Reject final symlinks/oversize input.
+                            from .mixins.upload_stream import async_check_upload
+                            await async_check_upload(path, "audio")
                             operations[i].begin("normalize")
                             from .mixins.media_upload import normalize_audio_for_max
                             folder = artifacts.enter_context(tempfile.TemporaryDirectory(prefix="max-typed-audio-"))
