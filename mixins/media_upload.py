@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import httpx
 from gateway.platforms.base import SendResult
 
-from .base import MaxBaseMixin
+from .base import MaxBaseMixin, _message_recipient_params
 
 try:
     from ..media_caption import media_caption
@@ -113,12 +113,14 @@ def _transcode_to_opus_ogg(src: str, dst: str) -> bool:
         return False
 
 
-def normalize_audio_for_max(path: str) -> str:
+def normalize_audio_for_max(path: str, *, output_dir: str | None = None) -> str:
     """Return a path whose audio container the Max CDN accepts.
 
     Idempotent: ogg/mp3 pass through unchanged (same file, same bytes);
     other containers are transcoded to a NEW ``.ogg`` file next to the
-    source (the CDN decides the format from the uploaded filename, so the
+    source, or into the caller-owned ``output_dir`` when supplied. The
+    output directory must be private and retained until conversion completes.
+    (The CDN decides the format from the uploaded filename, so the
     extension must be honest — an in-place transcode of a ``.wav`` path
     still 415s). On any failure the original file is left untouched and
     returned, so the caller can still try.
@@ -128,7 +130,8 @@ def normalize_audio_for_max(path: str) -> str:
         return path
 
     src = Path(path)
-    dst = src.with_suffix(".ogg")
+    # Typed callers own a private temporary directory: never overwrite a sibling.
+    dst = Path(output_dir) / "normalized.ogg" if output_dir is not None else src.with_suffix(".ogg")
     try:
         if not _transcode_to_opus_ogg(path, str(dst)):
             return path
@@ -187,11 +190,6 @@ class MediaUploadMixin(MaxBaseMixin):
         if not token:
             return SendResult(success=False, error="Upload failed")
 
-        parts = chat_id.split(":", 1)
-        target_type = parts[0] if len(parts) > 1 else "user"
-        target_id = parts[1] if len(parts) > 1 else chat_id
-        params = {"chat_id": target_id} if target_type == "chat" else {"user_id": target_id}
-
         body: dict[str, Any] = {
             "text": media_caption(caption, file_path),
             "attachments": [{"type": mtype, "payload": {"token": token}}],
@@ -199,6 +197,13 @@ class MediaUploadMixin(MaxBaseMixin):
         if reply_to:
             body["link"] = {"type": "REPLY", "mid": reply_to}
 
+        return await self._send_attachment_body(chat_id, body)
+
+    async def _send_attachment_body(self, chat_id: str, body: dict[str, Any]) -> SendResult:
+        """Send a validated attachment body; ambiguous effects are not repeated."""
+        params = _message_recipient_params(chat_id)
+        if ":" not in chat_id and "user_id" in params:
+            params["user_id"] = self._dm_user_ids.get(chat_id, params["user_id"])
         max_attempts = self._media_ready_attempts
         deadline = asyncio.get_running_loop().time() + self._media_ready_timeout
         for attempt in range(max_attempts):
