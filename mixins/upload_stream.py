@@ -8,9 +8,9 @@ import queue
 import stat
 import sys
 import threading
-from types import ModuleType
 from contextvars import copy_context
 from pathlib import Path
+from types import ModuleType
 from urllib.parse import urlparse
 
 import aiohttp
