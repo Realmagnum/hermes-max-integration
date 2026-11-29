@@ -2,8 +2,9 @@
 
 Значимые изменения плагина hermes-max-integration.
 
-## [Не выпущено]
+## [2.12.0] — 2026-11-29
 
+- **Совместимость с публичным API clarify в Core:** callback'и clarify разрешаются через публичный контракт `resolve_gateway_clarify` / `mark_awaiting_text` и публичный `get_pending` там, где Core его предоставляет; на поддерживаемом минимальном Core 0.21.4 ту же защиту от устаревшей карточки несут возвращаемые значения resolve/mark. Suite больше не вызывает `attempt_text_response_for_session` / `resolve_text_response_for_session`, которые Core удалил в [NousResearch/hermes-agent#156130](https://github.com/NousResearch/hermes-agent/pull/156130) и выпустил в v0.23.2; `CURRENT_CORE_SHA` закреплён на коммите этого удаления, чтобы удаление того же класса ломало CI, а не установку у пользователя; текущая job ставит Core через его frozen uv lock, потому что пины Pillow 13 и `browser-harness` в этой ревизии не разрешаются через pip. `hermes plugins validate` больше не сообщает `tools.clarify_gateway.get_pending_for_session` как приватный импорт. Регрессия: `tests/test_clarify_gateway_contract.py`. [CLR-001–005](docs/specs/20261129-core-clarify-api-compat_RU.md).
 - **Расширение диапазона httpx:** потолок `httpx` поднят до `<1` (вместо `<0.29`) в `pyproject.toml` и `plugin.yaml`, предотвращая конфликты при установке плагина, если Hermes Core обновит версию httpx в рамках 0.x.
 - **Скоуп аудита зависимостей:** ограничить джобу `dependency-audit` в CI зависимостями и extras самого плагина (`[test,stt,tables]`). Плагин отвязан от уязвимостей внешнего рантайма Core (`pyjwt`, `certifi`, `browser-harness` с пином `pillow==12.3.0`); на уровне плагина дерево зависимостей полностью чисто.
 - **Расширение диапазона Pillow:** разрешён `pillow<14` (вместо `<13`) в extra `tables` и `plugin.yaml`, благодаря чему окружения с Pillow 13.0+ (закрывающим CVE-2026-112400 и смежные уязвимости) разрешаются без конфликта; все 16 тестов рендера таблиц и инвалидации кэша подтверждены на Pillow 13.0.0.

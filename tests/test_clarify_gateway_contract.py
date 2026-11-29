@@ -78,8 +78,10 @@ async def test_other_arms_core_text_interception_and_replay_does_not_resolve():
     assert core.get_pending_for_session("session-a").awaiting_text
     await a._on_callback(callback("0"))
     assert core.get_pending_for_session("session-a").response is None
-    assert core.attempt_text_response_for_session("session-b", "custom") == core.TEXT_NO_PENDING
-    assert core.attempt_text_response_for_session("session-a", "custom") == core.TEXT_RESOLVED
+    assert core.get_pending_for_session("session-b", include_choice_prompts=True) is None
+    # Typed-text coercion belongs to Core. The plugin's observable contract is
+    # that the armed entry resolves exactly once through the public resolver.
+    assert core.resolve_gateway_clarify("q-a", "custom") is True
     assert core.wait_for_response("q-a", 0.01) == "custom"
 
 
@@ -109,7 +111,7 @@ async def test_open_ended_uses_core_text_queue_and_tool_result():
                          metadata={"user_id": "42"})
     assert "q-a" not in a._clarify_state
     assert core.get_pending_for_session("session-a").awaiting_text
-    assert core.attempt_text_response_for_session("session-a", "at home") == core.TEXT_RESOLVED
+    assert core.resolve_gateway_clarify("q-a", "at home") is True
     assert core.wait_for_response("q-a", 0.01) == "at home"
     if "question" in inspect.signature(clarify_tool).parameters:
         # Released minimum/baseline Core accepts one question and a string result.
@@ -120,3 +122,31 @@ async def test_open_ended_uses_core_text_queue_and_tool_result():
         result = clarify_tool([{"question": "Pick", "choices": ["One", "Two"]}],
                               callback=lambda questions: {"answers": {"q0": "Two"}, "outcome": "submitted"})
     assert '"user_response": "Two"' in result
+
+
+@pytest.mark.asyncio
+async def test_choice_callback_resolves_without_public_by_id_lookup(monkeypatch):
+    """Core 0.21.4 has no ``get_pending``; the resolver return value carries the guard."""
+    monkeypatch.setattr(adapter, "_core_pending_clarify", None)
+    a = make_adapter()
+    core.register("q-a", "session-a", "Choose", ["Alpha"])
+    await a.send_clarify("chat:777", "Choose", ["Alpha"], "q-a", "session-a",
+                         metadata={"user_id": "42"})
+
+    assert await a._on_callback(callback("0")) is None
+    assert core.wait_for_response("q-a", 0.01) == "Alpha"
+    assert "q-a" not in a._clarify_state
+
+
+@pytest.mark.asyncio
+async def test_expired_card_is_retired_without_public_by_id_lookup(monkeypatch):
+    """A callback for a Core entry that already retired must not leave plugin state behind."""
+    monkeypatch.setattr(adapter, "_core_pending_clarify", None)
+    a = make_adapter()
+    core.register("q-a", "session-a", "Choose", ["Alpha"])
+    await a.send_clarify("chat:777", "Choose", ["Alpha"], "q-a", "session-a",
+                         metadata={"user_id": "42"})
+    assert core.wait_for_response("q-a", 0.01) is None
+
+    assert await a._on_callback(callback("0")) is None
+    assert "q-a" not in a._clarify_state
