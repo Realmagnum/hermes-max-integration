@@ -113,7 +113,11 @@ jobs:
           # that --install-deps succeeded.
           ! grep -q 'dependency preparation failed:' /tmp/plugin-admission.log
           ! grep -q 'Python dependencies not installed' /tmp/plugin-admission.log
-          python -m pip check
+          # The uv install step already ran the scoped `uv pip check`; pip's
+          # checker cannot accept Core's declared Pillow override.
+          if [ "${{ matrix.core.installer }}" = "pip" ]; then
+            python -m pip check
+          fi
 
   security:
     runs-on: ubuntu-latest
