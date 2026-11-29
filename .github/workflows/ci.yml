@@ -77,6 +77,8 @@ jobs:
           python -m pip install "uv==0.13.10"
           cd /tmp/hermes-core
           uv sync --frozen --python "$(python -c 'import sys; print(sys.executable)')"
+          # Admission runs `pip install`; uv venvs ship no pip.
+          uv pip install --python /tmp/hermes-core/.venv/bin/python pip
           uv pip install --python /tmp/hermes-core/.venv/bin/python -e "$GITHUB_WORKSPACE[test,tables]"
           # Core's lock records its Pillow 13 override for browser-harness's
           # pillow==12.3.0 pin; uv pip check reports exactly that declared
