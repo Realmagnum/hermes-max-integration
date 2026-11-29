@@ -172,6 +172,62 @@ function formatDateTimeParts(ts, formatters) {
   }
 }
 
+// Desktop routes `session.list` either to the legacy TUI handler (any limit,
+// stored sessions by default) or to the session authority (`limit` 1..200,
+// `scope` live/stored, extra keys rejected). 199 stays inside both contracts.
+const SESSION_LIST_LIMIT = 199
+
+function isInvalidParamsError(error) {
+  if (!error) return false
+  if ([4000, 4001, -32602].includes(error.code) || error.data?.reason === 'invalid_params') return true
+  const data = typeof error.data === 'string' ? error.data : JSON.stringify(error.data ?? {})
+  return /invalid[\s_-]*params/i.test(`${error.message ?? ''} ${data}`)
+}
+
+function mergeSessionRows(...groups) {
+  const byId = new Map()
+  for (const group of groups) {
+    for (const row of Array.isArray(group) ? group : []) {
+      if (!row || typeof row !== 'object') continue
+      const id = String(row.id || row.session_id || '')
+      if (!id) continue
+      const previous = byId.get(id)
+      byId.set(id, previous
+        ? {
+            ...previous,
+            ...row,
+            title: row.title || previous.title || '',
+            preview: row.preview || previous.preview || '',
+            started_at: row.started_at || previous.started_at || 0,
+            running: row.running ?? previous.running
+          }
+        : row)
+    }
+  }
+  return [...byId.values()].sort((a, b) => (Number(b.started_at) || 0) - (Number(a.started_at) || 0))
+}
+
+async function fetchAllSessionRows() {
+  const base = { limit: SESSION_LIST_LIMIT }
+  try {
+    const stored = await host.request('session.list', { ...base, scope: 'stored' })
+    let rows = Array.isArray(stored?.sessions) ? stored.sessions : []
+    try {
+      const live = await host.request('session.list', { ...base, scope: 'live' })
+      rows = mergeSessionRows(rows, live?.sessions)
+    } catch (error) {
+      if (!isInvalidParamsError(error)) throw error
+    }
+    return rows
+  } catch (error) {
+    if (!isInvalidParamsError(error)) throw error
+    // The legacy handler rejects the authority-only `scope` key; it already
+    // returns stored and live rows, so one un-scoped call is the fallback.
+    const res = await host.request('session.list', base)
+    return Array.isArray(res?.sessions) ? res.sessions : []
+  }
+}
+
 function MaxSessionsView() {
   const t = usePluginI18n(PLUGIN_ID)
   const { locale } = useI18n()
@@ -185,8 +241,7 @@ function MaxSessionsView() {
     setLoading(true)
     setError(null)
     try {
-      const res = await host.request('session.list', { limit: 300 })
-      const all = Array.isArray(res?.sessions) ? res.sessions : []
+      const all = await fetchAllSessionRows()
       const maxList = all.filter(s => s && (s.source === 'max' || s.origin_platform === 'max'))
       setSessions(maxList)
     } catch (err) {

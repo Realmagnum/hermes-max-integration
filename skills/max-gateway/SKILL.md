@@ -1,7 +1,7 @@
 ---
 name: max-gateway
 description: "Install and configure Hermes Agent access through Max messenger (voice transcription by the Hermes core, Hermes Desktop sidebar integration)."
-version: 2.12.0
+version: 2.12.1
 author: Realmagnum / Hermes Agent community
 license: MIT
 metadata:

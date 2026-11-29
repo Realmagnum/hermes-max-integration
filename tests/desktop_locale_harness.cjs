@@ -16,6 +16,8 @@ function harness(initialLocale, hasLocaleSubscription = true) {
   let state = []
   let cursor = 0
   let response = { sessions: [] }
+  let responder = async () => response
+  const requests = []
   const notifications = []
   const contributions = new Map()
   const listeners = []
@@ -34,7 +36,12 @@ function harness(initialLocale, hasLocaleSubscription = true) {
     STATUSBAR_AREAS: { right: 'statusbar' }, atom,
     compactNumber: String,
     host: {
-      request: async () => response instanceof Error ? Promise.reject(response) : response,
+      request: async (method, params) => {
+        requests.push({ method, params })
+        const value = await responder(method, params)
+        if (value instanceof Error) throw value
+        return value
+      },
       notify: n => notifications.push(n), navigate: () => {},
       onEvent: () => () => {},
       openSession: async () => { throw new Error('session unavailable') }
@@ -73,8 +80,9 @@ function harness(initialLocale, hasLocaleSubscription = true) {
     return element.type(element.props)
   }
   return {
-    view, contributions, notifications, effects,
+    view, contributions, notifications, effects, requests,
     response: value => { response = value },
+    respond: fn => { responder = fn },
     switchLocale: value => { locale = value; listeners.forEach(fn => fn()) }
   }
 }
@@ -105,6 +113,61 @@ const cases = [
   // Unknown-to-plugin locales retain English strings but their own date format.
   { locale: 'de', title: 'MAX Sessions', refresh: 'Refresh', empty: 'No MAX sessions found', loading: 'Loading conversations...', error: 'Could not load sessions: failure', untitled: 'Untitled', count: '2 msgs' }
 ]
+
+async function sessionListContracts() {
+  const authority = harness('en')
+  const authorityCalls = []
+  authority.respond((method, params) => {
+    authorityCalls.push({ method, params })
+    if (params.scope === 'stored') {
+      return { sessions: [
+        { id: 'max-closed', source: 'max', title: 'Closed MAX', preview: 'closed preview', started_at: timestamp - 10 },
+        { id: 'telegram-closed', source: 'telegram', title: 'Other platform' }
+      ] }
+    }
+    if (params.scope === 'live') {
+      return { sessions: [
+        { id: 'max-live', source: 'max', title: 'Live MAX', started_at: timestamp, running: true }
+      ] }
+    }
+    throw new Error('unexpected session.list params')
+  })
+  await nodes(authority.view()).find(n => n.type === 'Button').props.onClick()
+  // Params cross the vm realm, so compare their JSON shape, not identity.
+  assert.deepEqual(JSON.parse(JSON.stringify(authorityCalls.map(call => call.params))), [
+    { limit: 199, scope: 'stored' },
+    { limit: 199, scope: 'live' }
+  ])
+  let rendered = copy(authority.view())
+  assert.ok(rendered.includes('Closed MAX'))
+  assert.ok(rendered.includes('Live MAX'))
+  assert.ok(!rendered.includes('Other platform'))
+
+  const legacy = harness('en')
+  const legacyCalls = []
+  legacy.respond((method, params) => {
+    legacyCalls.push({ method, params })
+    if ('scope' in params) {
+      const error = new Error('invalid params for session.list: scope: Extra inputs are not permitted')
+      error.code = -32602
+      throw error
+    }
+    return { sessions: [{ id: 'max-legacy', source: 'max', title: 'Legacy MAX', started_at: timestamp }] }
+  })
+  await nodes(legacy.view()).find(n => n.type === 'Button').props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(legacyCalls.map(call => call.params))), [
+    { limit: 199, scope: 'stored' },
+    { limit: 199 }
+  ])
+  rendered = copy(legacy.view())
+  assert.ok(rendered.includes('Legacy MAX'))
+
+  const broken = harness('en')
+  broken.respond(() => { throw new Error('network down') })
+  await nodes(broken.view()).find(n => n.type === 'Button').props.onClick()
+  assert.ok(copy(broken.view()).includes('Could not load sessions: network down'))
+  console.log('desktop session.list authority, legacy fallback and transport error passed')
+}
 
 async function run() {
   for (const expected of cases) {
@@ -167,5 +230,6 @@ async function run() {
   legacy.contributions.get('toggle-statusbar').data.run()
   assert.equal(legacy.notifications.at(-1).message, 'Иконка MAX отключена в статусбаре')
   console.log('MS-006: English default, Russian/unknown locale, view states, dates, locale switch, palette and notifications passed')
+  await sessionListContracts()
 }
 run().catch(error => { console.error(error); process.exitCode = 1 })
