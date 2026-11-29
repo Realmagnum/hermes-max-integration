@@ -99,7 +99,15 @@ jobs:
       - name: Plugin admission including dependency installation
         shell: bash
         run: |
-          hermes plugins validate "$GITHUB_WORKSPACE" --install-deps 2>&1 | tee /tmp/plugin-admission.log
+          if [ "${{ matrix.core.installer }}" = "uv" ]; then
+            # The uv step already installed the plugin with [test,tables].
+            # --install-deps would run pip's checker against Core's declared
+            # browser-harness/Pillow override and fail on that Core mismatch,
+            # not on a plugin dependency.
+            hermes plugins validate "$GITHUB_WORKSPACE" 2>&1 | tee /tmp/plugin-admission.log
+          else
+            hermes plugins validate "$GITHUB_WORKSPACE" --install-deps 2>&1 | tee /tmp/plugin-admission.log
+          fi
           # Core currently catches PM preparation failures and proceeds with
           # validation in the old environment; its exit code alone is not proof
           # that --install-deps succeeded.
