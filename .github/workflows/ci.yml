@@ -9,8 +9,14 @@ on:
 # Pin released minimum Core 0.21.4 on Python 3.12 (it requires <3.14).
 # The later baseline/current source fixtures use Python 3.14 and report
 # package version 0.0.0. No dependency overrides are permitted.
+#
+# Current is the Core commit that removed the private clarify text-response
+# helpers (NousResearch/hermes-agent#156130, shipped in v0.23.2). It is the
+# first upstream revision where the plugin's suite must run without them.
+# Advancing past it pulls in storage-API changes the plugin has not adopted and
+# stays a separate decision.
 env:
-  CURRENT_CORE_SHA: ca13a7828acd2ba8c75e1c1d1694cbc1aee7df3f
+  CURRENT_CORE_SHA: c4635985a0e515ea5c8895ce519a8032688ae5ff
 
 jobs:
   test:
@@ -29,7 +35,7 @@ jobs:
             python: "3.14"
           - label: current
             job-name: test-current-core
-            sha: ca13a7828acd2ba8c75e1c1d1694cbc1aee7df3f
+            sha: c4635985a0e515ea5c8895ce519a8032688ae5ff
             python: "3.14"
     name: ${{ matrix.core.job-name }} (Python ${{ matrix.core.python }})
     steps:
