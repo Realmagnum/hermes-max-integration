@@ -71,6 +71,7 @@ def test_minimum_core_uses_legacy_browser_override(monkeypatch, tmp_path):
 def test_explicit_override_must_be_existing_absolute_file(tmp_path):
     executable = tmp_path / "browser"
     executable.write_text("stub")
+    executable.chmod(0o755)
     assert table_cdp._resolve_browser(executable) == str(executable)
     assert table_cdp._resolve_browser("http://127.0.0.1:9222") is None
     assert table_cdp._resolve_browser(tmp_path / "missing") is None
