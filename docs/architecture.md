@@ -12,7 +12,7 @@ The plugin implements the MAX platform adapter for Hermes Gateway and registers 
 - `mixins/media_upload.py` and `mixins/standalone.py` handle MAX CDN uploads and standalone media delivery.
 - `mixins/buttons.py` and `mixins/callback_auth.py` implement interactive messages, callback acknowledgements, and actor authorization.
 - `mixins/sessions.py` provides optional cross-platform `/sessions` and `/resume`.
-- `mixins/table_renderer.py` renders Markdown tables to PNG using Playwright/Chromium with a Pillow fallback.
+- `mixins/table_renderer.py` renders Markdown tables to PNG through a locally installed Chromium browser over CDP (using the `websockets` Python dependency), with Pillow fallback for table layout.
 - `desktop/plugin.js` and `locales/` provide the optional Hermes Desktop sidebar and translations.
 
 Use the current source to verify class names and imports; this map is not a substitute for code inspection.
@@ -35,7 +35,9 @@ Core invokes platform methods. The adapter formats and chunks text, throttles st
 - Polling startup removes discovered webhook subscriptions; inspect them before switching modes, especially if manually created.
 - Cross-platform session access expands authorization scope and must remain opt-in and owner-scoped.
 - Plugin imports must preserve package context; verify loading through the plugin loader, not only from the repository working directory.
-- The table renderer must retain a no-Chromium fallback; install dependencies in the Python environment used by Hermes.
+- The table renderer uses a local Chromium installation and must retain a Pillow fallback for table layout; install Python dependencies in the environment used by Hermes.
+- CDP rendering uses an isolated local browser session; keep the Chromium sandbox enabled and do not expose its debugging endpoint beyond loopback.
+- `MAX_TABLE_LAYOUT` / `platforms.max.table_layout` controls `auto`, `table`, or `cards`; environment configuration takes precedence over YAML, and invalid values fall back to `auto` with a diagnostic.
 
 ## Further reading
 

@@ -134,32 +134,20 @@ grep -i "transcri" ~/.hermes/logs/gateway.log | tail -20
 - Установлен `MAX_TABLE_AS_IMAGE=true`
 - Таблицы приходят в виде текста
 
-**Причина:** Отсутствует Playwright/Chromium (основной рендерер HTML→PNG) и/или
-отсутствует Pillow (fallback). Оба должны быть установлены в Python (venv) шлюза Hermes.
+**Причина:** Chromium не установлен или не найден локально, в Python-окружении
+Hermes отсутствует `websockets` либо для fallback отсутствует Pillow.
 
-**Решение:**
-```bash
-# Каталог плагина (активный профиль Hermes) и интерпретатор его venv:
-cd "${HERMES_HOME:-$HOME/.hermes}/plugins/max-platform"
-HERMES_PY="$(head -1 "$(command -v hermes)" | sed 's|^#!||')"
+**Решение:** Установите Chromium локально на хост Hermes; Python-зависимости
+плагина установите штатным способом через Hermes. Runtime-загрузка браузера не
+выполняется. Проверьте `MAX_TABLE_AS_IMAGE=true` и перезапустите gateway после
+изменения зависимостей.
 
-# Диагностика: чего не хватает?
-"$HERMES_PY" scripts/setup-playwright.py --check-only
-
-# Установка недостающего (идемпотентно):
-"$HERMES_PY" scripts/setup-playwright.py
-# или вручную (диапазон, а не точный pin: playwright пиннит сам core):
-"$HERMES_PY" -m pip install 'playwright>=1.62,<2'
-"$HERMES_PY" -m playwright install chromium
-
-# Fallback-рендерер без браузера:
-"$HERMES_PY" -m pip install Pillow
-
-hermes gateway restart
-```
-
-**Альтернатива:** `MAX_AUTO_INSTALL_PLAYWRIGHT=true` — плагин сам установит
-пакет и Chromium при первом рендеринге таблицы (требуется доступ в сеть).
+`MAX_TABLE_LAYOUT` принимает `auto`, `table` и `cards`; по умолчанию используется
+`auto`. Переменная окружения перекрывает `platforms.max.table_layout` в YAML.
+Недопустимые значения сопровождаются диагностикой и заменяются на `auto`.
+Pillow fallback поддерживает табличный режим; если явный режим `cards` завершился
+ошибкой, исходная таблица отправляется текстом, а отказ записывается в журнал.
+В журнале gateway проверьте выбранное отображение и причину ошибки рендерера.
 
 ### 5. Reasoning not displayed
 
