@@ -35,8 +35,11 @@ messaging.fieldCopy.MAX_HOME_CHANNEL.help: "Default delivery target for cron tas
 messaging.fieldCopy.MAX_HOME_CHANNEL.placeholder: "user:123"
 
 messaging.fieldCopy.MAX_TABLE_AS_IMAGE.label: "Tables as Images"
-messaging.fieldCopy.MAX_TABLE_AS_IMAGE.help: "Render markdown tables as PNG images via Pillow/Playwright (true/false)."
+messaging.fieldCopy.MAX_TABLE_AS_IMAGE.help: "Render Markdown tables as PNG using Chromium/CDP with a Pillow fallback (true/false)."
 messaging.fieldCopy.MAX_TABLE_AS_IMAGE.placeholder: "false"
+messaging.fieldCopy.MAX_TABLE_LAYOUT.label: "Table image layout"
+messaging.fieldCopy.MAX_TABLE_LAYOUT.help: "Choose auto, table, or cards. The default is auto."
+messaging.fieldCopy.MAX_TABLE_LAYOUT.placeholder: "auto"
 
 messaging.fieldCopy.MAX_CROSS_SESSION.label: "Owner-only session picker"
 messaging.fieldCopy.MAX_CROSS_SESSION.help: "Enable the button picker for MAX sessions and optional all-platform listing/search (true/false, default false). Requires configured owners; disabled uses Core commands."

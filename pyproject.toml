@@ -22,14 +22,10 @@ dependencies = [
 # refuses the plugin, even though the extra is never selected. Core guards the
 # same packages this way; keep the markers in sync with core's own pyproject.
 stt = ["faster-whisper>=1.0,<2; sys_platform != 'android'"]
-# Table-as-image: playwright is the primary HTML→PNG renderer; Pillow and
-# wcwidth form its fallback. All are declared in plugin.yaml too.
-# `playwright` is a RANGE, not an exact pin: core pins the same distribution
-# exactly (google-meet extra), and two different exact pins cannot co-install —
-# the plugin's floor must stay at the oldest core pin it supports (1.62.0) and
-# the ceiling below the next major, so any core pin inside the range resolves.
+# CDP transport works with Core's websockets 15.0.1 pin; Pillow and wcwidth
+# provide the existing fallback. All are declared in plugin.yaml too.
 tables = [
-    "playwright>=1.62,<2; sys_platform != 'android'",
+    "websockets>=15,<17",
     "pillow>=12.3,<14",
     "wcwidth>=0.2,<1",
 ]

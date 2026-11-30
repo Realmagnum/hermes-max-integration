@@ -1,55 +1,73 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
-import subprocess
-import sys
+import re
+import unicodedata
+import uuid
 from pathlib import Path
 
 from .base import MaxBaseMixin
+from .table_cdp import _png_dimensions, render_html_to_png
+from .table_layout import build_table_html, select_layout
 
 logger = logging.getLogger(__name__)
 
-# ── Playwright setup (HTML→PNG table renderer) ──────────────────────
-# Declared here once; docs and scripts/setup-playwright.py mirror these.
-_SETUP_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "setup-playwright.py"
-_PLAYWRIGHT_READY_MARKER = ".playwright-ready"
-_AUTO_INSTALL_ENV = "MAX_AUTO_INSTALL_PLAYWRIGHT"
-_AUTO_SETUP_LOCK = asyncio.Lock()
+
+class TableImageToken(str):
+    """Upload token carrying the layout that actually produced the image."""
+
+    def __new__(cls, token: str, layout: str):
+        value = super().__new__(cls, token)
+        value.layout = layout
+        return value
+
+    def __getnewargs__(self):
+        return str(self), self.layout
 
 
-def _env_flag(name: str) -> bool:
-    """Coerce an env var to bool: 1/true/yes/on → True."""
-    return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
+def _with_layout(token: str | None, layout: str) -> TableImageToken | None:
+    return TableImageToken(token, layout) if token else None
 
 
-def _playwright_importable() -> bool:
-    """True when the `playwright` package can be imported (no side effects)."""
-    import importlib.util
+def _pillow_can_preserve_text(rows: list[list[str]]) -> bool:
+    """Reject values that Pillow's legacy renderer would alter or cannot shape safely."""
+    lossy_markers = ('ℹ', '📊', '[OK]', '[ERR]', '[WARN]', '[WAIT]', '[SCHED]', '[CRIT]', '[GOOD]', '[MID]')
+    for row in rows:
+        for value in row:
+            if (any(marker in value for marker in lossy_markers)
+                    or '*' in value or '`' in value
+                    or re.search(r'\s{2,}', value)):
+                return False
+            for char in value:
+                # The renderer tokenizes whitespace, cannot shape combining
+                # sequences reliably, and substitutes emoji/status symbols.
+                if (char.isspace() and char != ' ') or unicodedata.category(char)[0] in ('C', 'M'):
+                    return False
+                if unicodedata.category(char) in ('So', 'Sk'):
+                    return False
+                if unicodedata.bidirectional(char) in ('R', 'AL', 'AN'):
+                    return False
+    return True
 
-    return importlib.util.find_spec("playwright") is not None
 
-
-def _chromium_browsers_installed() -> bool:
-    """True when Playwright's bundled Chromium/headless shell is present.
-
-    Mirrors scripts/setup-playwright.py: checks the platform browser root
-    (respects PLAYWRIGHT_BROWSERS_PATH) for chromium-* directories.
-    """
-    override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
-    if override:
-        root = Path(override)
-    elif sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        root = Path(base) / "ms-playwright"
-    elif sys.platform == "darwin":
-        root = Path.home() / "Library" / "Caches" / "ms-playwright"
-    else:
-        root = Path.home() / ".cache" / "ms-playwright"
-    if not root.is_dir():
+def _pillow_fonts_cover_text(rows: list[list[str]], fonts: tuple) -> bool:
+    """Reject tofu/missing-glyph output, even for an installed fallback font."""
+    characters = {char for row in rows for value in row for char in value if char != ' '}
+    if len(characters) > 512:
         return False
-    return any(p.name.startswith("chromium") and p.is_dir() for p in root.iterdir())
+    try:
+        for font in fonts:
+            missing = font.getmask('\U0010ffff')
+            missing_signature = (missing.size, bytes(missing))
+            for char in characters:
+                glyph = font.getmask(char)
+                if (glyph.size, bytes(glyph)) == missing_signature:
+                    return False
+    except (OSError, ValueError, UnicodeError, AttributeError):
+        return False
+    return True
+
 
 class TableRendererMixin(MaxBaseMixin):
     """Mixin for rendering Markdown tables."""
@@ -114,13 +132,31 @@ class TableRendererMixin(MaxBaseMixin):
         """
 
         raw_rows = []
+        separator_seen = False
         for line in lines:
             if not line.strip():
                 continue
-            if all(c in '|-: ' for c in line):
+            if raw_rows and not separator_seen and all(c in '|-:' or c.isspace() for c in line):
+                separator_seen = True
                 continue
-            # Split on | that are actual column separators
-            cells_raw = [c.strip() for c in line.strip('|').split('|')]
+            # Markdown allows escaped pipes inside a cell.  A pipe is a
+            # separator only after an even number of consecutive backslashes.
+            inner = line.strip()
+            inner = inner.removeprefix('|')
+            inner = inner.removesuffix('|')
+            cells_raw = []
+            start = 0
+            for i, char in enumerate(inner):
+                if char != '|':
+                    continue
+                backslashes = 0
+                while i - backslashes - 1 >= 0 and inner[i - backslashes - 1] == '\\':
+                    backslashes += 1
+                if backslashes % 2 == 0:
+                    cells_raw.append(inner[start:i])
+                    start = i + 1
+            cells_raw.append(inner[start:])
+            cells_raw = [re.sub(r'\\\|', '|', c).strip() for c in cells_raw]
             raw_rows.append(cells_raw)
 
         if not raw_rows:
@@ -146,6 +182,32 @@ class TableRendererMixin(MaxBaseMixin):
                 rows.append(r + [''] * (ncols - len(r)))
 
         return rows, ncols
+
+    @staticmethod
+    def _render_cards_text(lines: list) -> str:
+        """Produce a copyable, row-by-row representation of card data."""
+        rows, ncols = TableRendererMixin._parse_table_rows(lines)
+        if not rows or not ncols:
+            return ''
+
+        def display(value: str) -> str:
+            if not value.strip():
+                return 'пусто'
+            # Match the card renderer's supported inline formatting, but emit
+            # plain text so links and punctuation remain copyable as written.
+            pattern = r'(\*\*(.+?)\*\*|`([^`]+)`|(?<!\*)\*([^*\n]+?)\*(?!\*))'
+            return re.sub(pattern, lambda m: next(g for g in m.groups()[1:] if g is not None), value)
+
+        headers = [display(value) for value in rows[0]]
+        if len(rows) == 1:
+            return ' · '.join(headers) + '\nНет строк данных'
+        return '\n\n'.join(
+            '\n'.join(
+                f"{header}: {display(value)}"
+                for header, value in zip(headers, row, strict=True)
+            )
+            for row in rows[1:]
+        )
 
     @staticmethod
     def _sanitize_cell(text: str) -> str:
@@ -377,168 +439,68 @@ class TableRendererMixin(MaxBaseMixin):
 </table>
 </div></body></html>"""
 
-    async def _render_table_html_png(self, rows: list, ncols: int, out_path) -> bool:
-        """Render table to PNG via playwright + Chromium. Returns True on success."""
-        html = TableRendererMixin._build_table_html(rows, ncols)
-
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError:
-            logger.warning(
-                "MAX: playwright not installed — table→PNG via Pillow fallback. "
-                "Install with: \"%s\" -m pip install 'playwright>=1.40' && "
-                "\"%s\" -m playwright install chromium "
-                "(or set %s=true for one-time auto-setup)",
-                sys.executable,
-                sys.executable,
-                _AUTO_INSTALL_ENV,
-            )
-            return False
-
-        try:
-            # Write HTML next to output so a relative path is stable
-            html_path = out_path.with_suffix(".html")
-            html_path.write_text(html, encoding="utf-8")
-
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(
-                    channel="chrome" if _chrome_available() else None,
-                    args=["--no-sandbox", "--disable-dev-shm-usage"],
-                )
-                try:
-                    page = await browser.new_page(device_scale_factor=2)
-                    await page.goto(f"file://{html_path}")
-                    await page.wait_for_timeout(120)
-                    el = await page.query_selector(".wrap")
-                    if el is None:
-                        raise RuntimeError("table .wrap element not found")
-                    await el.screenshot(path=str(out_path))
-                finally:
-                    await browser.close()
-                # Remove the temp html helper file, keep the PNG
-                html_path.unlink(missing_ok=True)
-            return out_path.exists()
-        except Exception as e:  # noqa: BLE001 — any browser/pw failure → fallback
-            hint = ""
-            if "Executable doesn't exist" in str(e):
-                hint = (
-                    f' Chromium missing — run "{sys.executable}" '
-                    f"-m playwright install chromium"
-                )
-            logger.warning("MAX: HTML→PNG render failed (%s)%s; falling back to Pillow", e, hint)
-            # cleanup partial html/png
-            for pth in (html_path, out_path):
-                try:
-                    pth.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            return False
-
     def _table_cache_path(self, table_lines: list, engine: str) -> Path:
         """Content-addressed PNG path for a renderer engine.
 
-        The engine is part of the key (``v2`` scheme): after switching from
-        Pillow to Playwright, old Pillow-rendered PNGs for the same table
-        text get a different digest and are never served from cache.
+        Engine and layout are included in the caller's key so different
+        layouts and fallback images never reuse one another's cached PNG.
         """
         import hashlib
 
         digest = hashlib.md5(
-            f"{engine}:v2:{table_lines}".encode(), usedforsecurity=False
+            f"{engine}:v4:{table_lines}".encode(), usedforsecurity=False
         ).hexdigest()[:12]
         return self._table_image_dir / f"table_{digest}.png"
 
-    async def _ensure_playwright_ready(self) -> None:
-        """(Opt-in) One-time Playwright setup, guarded by a marker file.
-
-        Triggered by ``MAX_AUTO_INSTALL_PLAYWRIGHT=true``. Runs the bundled
-        idempotent ``scripts/setup-playwright.py`` with the gateway venv
-        python (``sys.executable``) in a worker thread, then writes a
-        ``.playwright-ready`` marker next to the table cache so the
-        (potentially 1–2 minute) install runs at most once. A failed setup
-        leaves no marker and is retried on the next render.
-        """
-        marker = self._table_image_dir / _PLAYWRIGHT_READY_MARKER
-        async with _AUTO_SETUP_LOCK:
-            if marker.exists():
-                return  # already attempted — don't stall renders again
-            if _playwright_importable() and _chromium_browsers_installed():
-                marker.write_text("ok", encoding="utf-8")
-                return
-            if not _SETUP_SCRIPT.exists():
-                logger.warning(
-                    "MAX: %s=true but scripts/setup-playwright.py not found — skipping",
-                    _AUTO_INSTALL_ENV,
-                )
-                return
-            try:
-                proc = await asyncio.to_thread(
-                    subprocess.run,
-                    [sys.executable, str(_SETUP_SCRIPT), "--quiet"],
-                    capture_output=True,
-                    text=True,
-                    timeout=900,
-                )
-            except Exception as e:  # noqa: BLE001 — network/pip/timeout failures
-                logger.warning("MAX: Playwright auto-install failed to start (%s)", e)
-                return
-            if proc.returncode == 0:
-                marker.write_text("ok", encoding="utf-8")
-                logger.info("MAX: Playwright + Chromium auto-installed (one-time setup)")
-            else:
-                tail = (proc.stderr or proc.stdout or "").strip()[-400:]
-                logger.warning(
-                    "MAX: Playwright auto-install failed (rc=%s): %s",
-                    proc.returncode,
-                    tail,
-                )
-
-    async def _render_table_as_image(self, table_lines: list) -> str | None:
-        """Render pipe-delimited table lines as a clean PNG and upload to MAX.
-
-        Returns upload token on success, None on failure.
-
-        Rendering strategy (preferred → fallback):
-          1) HTML→PNG via Playwright + Chromium (variant A: fixed layout,
-             native emoji, never overflows cells)
-          2) Pillow ImageDraw (legacy) if playwright/browser is unavailable
-
-        Cache is content-addressed by table text AND renderer engine, so a
-        switch from Pillow to Playwright never serves stale images.
-        """
-        # ── (opt-in) one-time Playwright auto-setup ───────────────────
-        if _env_flag(_AUTO_INSTALL_ENV):
-            await self._ensure_playwright_ready()
-
-        # ── Cache hit? (engine-aware; rendering is deterministic, so
-        #    identical tables reuse the same PNG per engine) ───────────
-        engine = "html" if _playwright_importable() else "pillow"
-        out_path = self._table_cache_path(table_lines, engine)
-        if out_path.exists():
-            token = await self._upload(str(out_path), "image")
-            return token
-
-        # ── Parse rows ────────────────────────────────────────────────
+    async def _render_table_as_image(self, table_lines: list, *, layout: str | None = None) -> str | None:
+        """Render a requested layout with isolated CDP; fall back to Pillow."""
         rows, ncols = TableRendererMixin._parse_table_rows(table_lines)
         if not rows or ncols == 0:
             return None
+        if len(rows) > 500 or ncols > 50 or sum(map(len, table_lines)) > 1_000_000:
+            logger.warning("MAX: table exceeds image rendering limits; retaining text")
+            return None
+        requested = layout if layout in {"auto", "table", "cards"} else getattr(self, "_table_layout", "auto")
+        selected = select_layout(rows, ncols, requested)
+        engine = f"cdp:{requested}:{selected}"
+        out_path = self._table_cache_path(table_lines, engine)
+        if out_path.exists():
+            try:
+                if out_path.stat().st_size > 20_000_000:
+                    raise ValueError("PNG exceeds cache size limit")
+                _png_dimensions(out_path.read_bytes())
+                return _with_layout(await self._upload(str(out_path), "image"), selected)
+            except (OSError, ValueError):
+                logger.warning("MAX: invalid CDP table cache; rendering again")
 
-        # ── Preferred: HTML→PNG via Playwright + Chromium (variant A) ──
-        # Falls back to the legacy Pillow render below if unavailable.
-        if engine == "html" and await self._render_table_html_png(rows, ncols, out_path):
+        html = build_table_html(rows, ncols, selected)
+        if await render_html_to_png(html, out_path):
             try:
                 token = await self._upload(str(out_path), "image")
                 if token:
-                    return token
-                logger.warning("MAX: HTML→PNG rendered but upload failed; falling back")
-            except Exception as e:  # noqa: BLE001
-                logger.warning("MAX: HTML→PNG upload error (%s); falling back to Pillow", e)
+                    return _with_layout(token, selected)
+                logger.warning("MAX: CDP image upload failed")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("MAX: CDP image upload failed (%s)", exc)
+        else:
+            logger.warning("MAX: CDP %s layout unavailable", selected)
 
-        # ── Fallback: Pillow (re-keyed to the pillow engine cache) ────
-        out_path = self._table_cache_path(table_lines, "pillow")
+        if requested == "cards":
+            logger.warning("MAX: explicit cards unavailable; retaining table as text")
+            return None
+        if not _pillow_can_preserve_text(rows):
+            logger.warning("MAX: Pillow cannot preserve table content; retaining source text")
+            return None
+        logger.warning("MAX: falling back to Pillow table for %s layout", selected)
+        out_path = self._table_cache_path(table_lines, f"pillow:{requested}:{selected}")
         if out_path.exists():
-            token = await self._upload(str(out_path), "image")
-            return token
+            try:
+                if out_path.stat().st_size > 20_000_000:
+                    raise ValueError("PNG exceeds cache size limit")
+                _png_dimensions(out_path.read_bytes())
+                return _with_layout(await self._upload(str(out_path), "image"), "table")
+            except (OSError, ValueError):
+                logger.warning("MAX: invalid Pillow table cache; rendering again")
 
         def _prepare_cell(val: str) -> tuple:
             """Convert raw cell text to (display_text, color).
@@ -647,6 +609,10 @@ class TableRendererMixin(MaxBaseMixin):
             font_bold = font
             font_italic = font
             font_code = font
+
+        if not _pillow_fonts_cover_text(rows, (font, font_bold)):
+            logger.warning("MAX: Pillow fonts cannot represent table content; retaining source text")
+            return None
 
         from PIL import ImageDraw as _ImageDraw
         _tmp_img = Image.new("RGB", (1, 1))
@@ -807,9 +773,18 @@ class TableRendererMixin(MaxBaseMixin):
         # Cap total width at 1200px for mobile retina
         total_w = sum(px_widths) + LINE_WIDTH * (ncols + 1)
         if total_w > 1200:
-            scale = 1200 / total_w
-            px_widths = [max(w, int(w * scale)) for i, w in enumerate(px_widths)]
-            total_w = sum(px_widths) + LINE_WIDTH * (ncols + 1)
+            logger.warning("MAX: Pillow table columns cannot fit; retaining source text")
+            return None
+
+        # Legacy word breaking inserts spaces between individual characters.
+        # Refuse that case rather than silently changing or clipping a value.
+        for ri, row in enumerate(cells_info):
+            this_font = font_bold if ri == 0 else font
+            for ci, (cell_text, _color) in enumerate(row):
+                available = max(10, px_widths[ci] - CELL_PAD_X * 2)
+                if any(_tmp_draw.textlength(word, font=this_font) > available for word in cell_text.split()):
+                    logger.warning("MAX: Pillow cannot wrap a long token safely; retaining source text")
+                    return None
 
         # Calculate row heights with soft-wrap (multi-line support)
         # Also wrap header — it can have long text too
@@ -846,6 +821,9 @@ class TableRendererMixin(MaxBaseMixin):
         row_heights = [int(CELL_PAD_Y * 2 + line_h * ml) for ml in row_max_lines]
 
         img_h = int(header_h + LINE_WIDTH + sum(row_heights) + LINE_WIDTH + 6)
+        if total_w > 16_384 or img_h > 16_384 or total_w * img_h > 40_000_000:
+            logger.warning("MAX: Pillow table exceeds image bounds; retaining text")
+            return None
 
         # ── Draw ──────────────────────────────────────────────────────
         img = Image.new("RGB", (total_w, img_h), "#ffffff")
@@ -928,28 +906,22 @@ class TableRendererMixin(MaxBaseMixin):
         draw.line([(0, y), (total_w, y)], fill=BORDER, width=LINE_WIDTH)
 
         # ── Save & upload (cache miss — file just rendered) ─────────
-        img.save(out_path, "PNG")
+        temporary = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            img.save(temporary, "PNG")
+            if temporary.stat().st_size > 20_000_000:
+                logger.warning("MAX: Pillow PNG exceeds size limit; retaining text")
+                return None
+            _png_dimensions(temporary.read_bytes())
+            os.replace(temporary, out_path)
+        except (OSError, ValueError):
+            logger.warning("MAX: Pillow table could not be saved; retaining text", exc_info=True)
+            return None
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.debug("MAX: failed to remove temporary Pillow image", exc_info=True)
 
         token = await self._upload(str(out_path), "image")
-        return token
-
-
-def _chrome_available() -> bool:
-    """Return True if a system Chrome/Chromium binary can be found.
-
-    Used to pick Playwright's `channel="chrome"` (uses installed Chrome)
-    vs the bundled Chromium. When playwright is not installed at all this
-    function is not even reached (import above fails first).
-    """
-    import shutil
-
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
-        if shutil.which(name):
-            return True
-    # macOS app bundle
-    candidates = (
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    )
-    return any(os.path.isfile(p) for p in candidates)
-
+        return _with_layout(token, "table")

@@ -1,8 +1,7 @@
 """Tests for markdown table conversion to MAX-compatible format."""
 
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -126,205 +125,154 @@ Middle text.
 
 
 class TestRenderTableAsImageCache:
-    """Cache-hit path of _render_table_as_image: existing PNG is reused.
+    """Cache and fallback behavior through the actual table image entrypoint."""
 
-    The cache key is engine-aware (``html`` vs ``pillow``), so switching
-    renderers never serves stale images.
-    """
+    TABLE_LINES = ("| Name | Value |", "|------|-------|", "| foo | 42 |")
+    PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8ffff3f0005fe02fe0def46b80000000049454e44ae426082")
 
-    TABLE_LINES = (
-        "| Name | Value |",
-        "|------|-------|",
-        "| foo  | 42    |",
-    )
-
-    async def _make_adapter(self, tmp_path):
+    async def _make_adapter(self, tmp_path, mode="auto"):
         inst = object.__new__(adapter.MaxAdapter)
         inst._table_image_dir = tmp_path
         inst._table_as_image = True
+        inst._table_layout = mode
         inst._upload = AsyncMock(return_value="token-123")
-        inst._http_client = AsyncMock()
         return inst
 
     @pytest.mark.asyncio
-    async def test_cache_hit_reuses_existing_png(self, tmp_path):
+    async def test_cdp_cache_hit_reuses_png(self, tmp_path, monkeypatch):
         inst = await self._make_adapter(tmp_path)
-        cached = inst._table_cache_path(self.TABLE_LINES, "html")
-        cached.write_bytes(b"fake-png-bytes")
-
-        with patch("max.mixins.table_renderer._playwright_importable", return_value=True):
-            token = await inst._render_table_as_image(self.TABLE_LINES)
-
-        assert token == "token-123"
+        cached = inst._table_cache_path(self.TABLE_LINES, "cdp:auto:table")
+        cached.write_bytes(self.PNG)
+        render = AsyncMock(return_value=True)
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", render)
+        assert await inst._render_table_as_image(self.TABLE_LINES) == "token-123"
+        render.assert_not_awaited()
         inst._upload.assert_awaited_once_with(str(cached), "image")
 
     @pytest.mark.asyncio
-    async def test_engine_switch_invalidates_cache(self, tmp_path):
-        """A Pillow-rendered PNG must NOT be served once Playwright is available.
-
-        Regression for the stale-cache bug: after upgrading to the Playwright
-        renderer, old Pillow PNGs with the same table text were still served.
-        """
-        inst = await self._make_adapter(tmp_path)
-        pillow_cached = inst._table_cache_path(self.TABLE_LINES, "pillow")
-        pillow_cached.write_bytes(b"old-pillow-png")
-
-        with (
-            patch("max.mixins.table_renderer._playwright_importable", return_value=True),
-            patch(
-                "max.mixins.table_renderer.TableRendererMixin._render_table_html_png",
-                new=AsyncMock(return_value=True),
-            ),
-        ):
-            token = await inst._render_table_as_image(self.TABLE_LINES)
-
-        html_cached = inst._table_cache_path(self.TABLE_LINES, "html")
-        assert token == "token-123"
-        # The old pillow file was ignored; the html-keyed file was uploaded.
-        inst._upload.assert_awaited_once_with(str(html_cached), "image")
+    async def test_layout_and_engine_cache_keys_do_not_collide(self, tmp_path, monkeypatch):
+        inst = await self._make_adapter(tmp_path, "cards")
+        inst._table_cache_path(self.TABLE_LINES, "cdp:table:table").write_bytes(self.PNG)
+        inst._table_cache_path(self.TABLE_LINES, "pillow:cards:cards").write_bytes(b"old")
+        render = AsyncMock(return_value=True)
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", render)
+        assert await inst._render_table_as_image(self.TABLE_LINES) == "token-123"
+        render.assert_awaited_once()
+        assert 'data-layout="cards"' in render.await_args.args[0]
+        assert render.await_args.args[1] == inst._table_cache_path(self.TABLE_LINES, "cdp:cards:cards")
 
     @pytest.mark.asyncio
-    async def test_cache_miss_html_renders_and_uploads(self, tmp_path):
+    async def test_corrupt_cdp_cache_is_regenerated(self, tmp_path, monkeypatch):
         inst = await self._make_adapter(tmp_path)
-
-        with (
-            patch("max.mixins.table_renderer._playwright_importable", return_value=True),
-            patch(
-                "max.mixins.table_renderer.TableRendererMixin._render_table_html_png",
-                new=AsyncMock(return_value=True),
-            ),
-        ):
-            token = await inst._render_table_as_image(self.TABLE_LINES)
-
-        assert token == "token-123"
-        inst._upload.assert_awaited_once()
-        uploaded_path = inst._upload.await_args.args[0]
-        assert Path(uploaded_path).name == inst._table_cache_path(self.TABLE_LINES, "html").name
+        inst._table_cache_path(self.TABLE_LINES, "cdp:auto:table").write_bytes(b"broken")
+        render = AsyncMock(return_value=True)
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", render)
+        assert await inst._render_table_as_image(self.TABLE_LINES) == "token-123"
+        render.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_html_failure_falls_back_to_pillow_key(self, tmp_path):
-        """When the Playwright render fails, the Pillow fallback re-keys the cache."""
+    async def test_missing_browser_falls_back_to_pillow_key(self, tmp_path, monkeypatch, caplog):
         inst = await self._make_adapter(tmp_path)
-
-        with (
-            patch("max.mixins.table_renderer._playwright_importable", return_value=True),
-            patch(
-                "max.mixins.table_renderer.TableRendererMixin._render_table_html_png",
-                new=AsyncMock(return_value=False),
-            ),
-        ):
-            token = await inst._render_table_as_image(self.TABLE_LINES)
-
-        assert token == "token-123"
-        inst._upload.assert_awaited_once()
-        uploaded_path = inst._upload.await_args.args[0]
-        assert Path(uploaded_path).name == inst._table_cache_path(self.TABLE_LINES, "pillow").name
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", AsyncMock(return_value=False))
+        assert await inst._render_table_as_image(self.TABLE_LINES) == "token-123"
+        expected = inst._table_cache_path(self.TABLE_LINES, "pillow:auto:table")
+        inst._upload.assert_awaited_once_with(str(expected), "image")
+        assert expected.read_bytes().startswith(b"\x89PNG")
+        assert "falling back to Pillow table" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_pillow_engine_uses_pillow_key(self, tmp_path):
-        """Without playwright the cache is keyed to the pillow engine."""
+    async def test_corrupt_pillow_cache_is_regenerated(self, tmp_path, monkeypatch):
         inst = await self._make_adapter(tmp_path)
-
-        with patch("max.mixins.table_renderer._playwright_importable", return_value=False):
-            token = await inst._render_table_as_image(self.TABLE_LINES)
-
-        assert token == "token-123"
-        inst._upload.assert_awaited_once()
-        uploaded_path = inst._upload.await_args.args[0]
-        assert Path(uploaded_path).name == inst._table_cache_path(self.TABLE_LINES, "pillow").name
-
-
-class TestPlaywrightAutoInstall:
-    """MAX_AUTO_INSTALL_PLAYWRIGHT=true — one-time setup via the bundled script."""
-
-    TABLE_LINES = (
-        "| Name | Value |",
-        "|------|-------|",
-        "| foo  | 42    |",
-    )
-
-    async def _make_adapter(self, tmp_path):
-        inst = object.__new__(adapter.MaxAdapter)
-        inst._table_image_dir = tmp_path
-        inst._table_as_image = True
-        inst._upload = AsyncMock(return_value="token-123")
-        inst._http_client = AsyncMock()
-        return inst
-
-    @pytest.mark.asyncio
-    async def test_auto_install_runs_setup_once_and_writes_marker(self, tmp_path, monkeypatch):
-        inst = await self._make_adapter(tmp_path)
-        marker = tmp_path / ".playwright-ready"
-        runs = []
-
-        def fake_run(cmd, **kw):
-            runs.append(cmd)
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-        monkeypatch.setattr("max.mixins.table_renderer.subprocess.run", fake_run)
-        monkeypatch.setattr("max.mixins.table_renderer._playwright_importable", lambda: False)
-        monkeypatch.setattr("max.mixins.table_renderer._chromium_browsers_installed", lambda: False)
-
-        await inst._ensure_playwright_ready()
-        await inst._ensure_playwright_ready()  # second call must not re-run setup
-
-        assert marker.exists()
-        assert len(runs) == 1
-        assert str(runs[0][1]).endswith("setup-playwright.py")
-
-    @pytest.mark.asyncio
-    async def test_marker_skips_setup_after_failure(self, tmp_path, monkeypatch):
-        """A failed setup leaves no marker, so the next render retries."""
-        inst = await self._make_adapter(tmp_path)
-        marker = tmp_path / ".playwright-ready"
-        calls = {"n": 0}
-
-        def failing_run(cmd, **kw):
-            calls["n"] += 1
-            return SimpleNamespace(returncode=1, stdout="", stderr="boom")
-
-        monkeypatch.setattr("max.mixins.table_renderer.subprocess.run", failing_run)
-        monkeypatch.setattr("max.mixins.table_renderer._playwright_importable", lambda: False)
-        monkeypatch.setattr("max.mixins.table_renderer._chromium_browsers_installed", lambda: False)
-
-        await inst._ensure_playwright_ready()
-        await inst._ensure_playwright_ready()  # no marker → retried
-
-        assert not marker.exists()
-        assert calls["n"] == 2
-
-    @pytest.mark.asyncio
-    async def test_already_installed_writes_marker_without_subprocess(self, tmp_path, monkeypatch):
-        inst = await self._make_adapter(tmp_path)
-        marker = tmp_path / ".playwright-ready"
-
-        def no_run(*a, **kw):
-            raise AssertionError("subprocess must not be called when everything is present")
-
-        monkeypatch.setattr("max.mixins.table_renderer.subprocess.run", no_run)
-        monkeypatch.setattr("max.mixins.table_renderer._playwright_importable", lambda: True)
-        monkeypatch.setattr("max.mixins.table_renderer._chromium_browsers_installed", lambda: True)
-
-        await inst._ensure_playwright_ready()
-
-        assert marker.exists()
-
-    @pytest.mark.asyncio
-    async def test_flag_gated_render_with_ready_env(self, tmp_path, monkeypatch):
-        """With the flag on and everything installed: no subprocess, normal cache hit."""
-        inst = await self._make_adapter(tmp_path)
-        cached = inst._table_cache_path(self.TABLE_LINES, "html")
-        cached.write_bytes(b"fake-png-bytes")
-
-        def no_run(*a, **kw):
-            raise AssertionError("subprocess must not be called")
-
-        monkeypatch.setenv("MAX_AUTO_INSTALL_PLAYWRIGHT", "true")
-        monkeypatch.setattr("max.mixins.table_renderer.subprocess.run", no_run)
-        monkeypatch.setattr("max.mixins.table_renderer._playwright_importable", lambda: True)
-        monkeypatch.setattr("max.mixins.table_renderer._chromium_browsers_installed", lambda: True)
-
-        token = await inst._render_table_as_image(self.TABLE_LINES)
-
-        assert token == "token-123"
+        cached = inst._table_cache_path(self.TABLE_LINES, "pillow:auto:table")
+        cached.write_bytes(b"partial-png")
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", AsyncMock(return_value=False))
+        assert await inst._render_table_as_image(self.TABLE_LINES) == "token-123"
+        assert cached.read_bytes().startswith(bytes.fromhex("89504e47"))
         inst._upload.assert_awaited_once_with(str(cached), "image")
+
+    @pytest.mark.asyncio
+    async def test_failed_pillow_atomic_replace_keeps_existing_image(self, tmp_path, monkeypatch):
+        inst = await self._make_adapter(tmp_path)
+        cached = inst._table_cache_path(self.TABLE_LINES, "pillow:auto:table")
+        cached.write_bytes(b"previous-partial")
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", AsyncMock(return_value=False))
+
+        def fail_replace(_source, _destination):
+            raise OSError("simulated replacement failure")
+
+        monkeypatch.setattr("max.mixins.table_renderer.os.replace", fail_replace)
+        assert await inst._render_table_as_image(self.TABLE_LINES) is None
+        assert cached.read_bytes() == b"previous-partial"
+        assert not list(tmp_path.glob("*.tmp"))
+        inst._upload.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cards_failure_preserves_text_instead_of_silently_switching_layout(self, tmp_path, monkeypatch, caplog):
+        inst = await self._make_adapter(tmp_path, "cards")
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", AsyncMock(return_value=False))
+        assert await inst._render_table_as_image(self.TABLE_LINES) is None
+        inst._upload.assert_not_awaited()
+        assert "explicit cards unavailable; retaining table as text" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_cards_failure_sends_source_values_as_text(self, make_adapter, max_api, monkeypatch):
+        max_api.route("POST", "/messages", 200, {"message": {"body": {"mid": "test-mid"}}})
+        inst = make_adapter(extra={"table_as_image": True, "table_layout": "cards"})
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", AsyncMock(return_value=False))
+        result = await inst.send("user:42", "\n".join(self.TABLE_LINES))
+        assert result.success
+        bodies = [max_api.json_body(call) for call in max_api.calls("POST", "/messages")]
+        assert len(bodies) == 1 and "attachments" not in bodies[0]
+        assert bodies[0]["text"].startswith("📋 список")
+        assert all(value in bodies[0]["text"] for value in ("Name", "Value", "foo", "42"))
+        assert "format" not in bodies[0]
+
+    @pytest.mark.asyncio
+    async def test_cdp_upload_failure_uses_pillow_fallback(self, tmp_path, monkeypatch):
+        inst = await self._make_adapter(tmp_path)
+        inst._upload = AsyncMock(side_effect=[None, "fallback-token"])
+        monkeypatch.setattr("max.mixins.table_renderer.render_html_to_png", AsyncMock(return_value=True))
+        assert await inst._render_table_as_image(self.TABLE_LINES) == "fallback-token"
+        assert inst._upload.await_args.args[0] == str(inst._table_cache_path(self.TABLE_LINES, "pillow:auto:table"))
+
+
+class TestTableLayoutConfig:
+    def test_core_yaml_hook_bridges_nested_platform_configuration(self, max_config, monkeypatch):
+        from gateway.config_loader import apply_plugin_yaml_hooks
+
+        monkeypatch.delenv("MAX_TABLE_LAYOUT", raising=False)
+        monkeypatch.delenv("MAX_TABLE_AS_IMAGE", raising=False)
+        yaml_cfg = {"platforms": {"max": {"table_layout": "cards", "table_as_image": True}}}
+        entry = SimpleNamespace(name="max", apply_yaml_config_fn=adapter._apply_yaml_config)
+        registry = SimpleNamespace(all_entries=lambda: [entry])
+        platforms = {}
+        apply_plugin_yaml_hooks(yaml_cfg, None, platforms, registry)
+        max_config.extra.update(platforms["max"]["extra"])
+        instance = adapter.MaxAdapter(max_config)
+        assert instance._table_layout == "cards"
+        assert instance._table_as_image is True
+
+    def test_yaml_bridge_carries_layout_and_image_switch(self, max_config, monkeypatch):
+        monkeypatch.delenv("MAX_TABLE_LAYOUT", raising=False)
+        monkeypatch.delenv("MAX_TABLE_AS_IMAGE", raising=False)
+        values = adapter._apply_yaml_config({}, {"table_layout": "cards", "table_as_image": True})
+        max_config.extra.update(values)
+        instance = adapter.MaxAdapter(max_config)
+        assert instance._table_layout == "cards"
+        assert instance._table_as_image is True
+
+    def test_default_and_extra(self, max_config, monkeypatch):
+        monkeypatch.delenv("MAX_TABLE_LAYOUT", raising=False)
+        assert adapter.MaxAdapter(max_config)._table_layout == "auto"
+        max_config.extra["table_layout"] = "cards"
+        assert adapter.MaxAdapter(max_config)._table_layout == "cards"
+
+    def test_environment_overrides_extra(self, max_config, monkeypatch):
+        max_config.extra["table_layout"] = "cards"
+        monkeypatch.setenv("MAX_TABLE_LAYOUT", "TABLE")
+        assert adapter.MaxAdapter(max_config)._table_layout == "table"
+
+    def test_invalid_mode_warns_and_uses_auto(self, max_config, monkeypatch, caplog):
+        monkeypatch.setenv("MAX_TABLE_LAYOUT", "not-a-mode")
+        assert adapter.MaxAdapter(max_config)._table_layout == "auto"
+        assert "invalid table layout" in caplog.text

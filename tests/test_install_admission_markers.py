@@ -4,12 +4,12 @@ Two failure modes are guarded here, both of which refuse the plugin at
 admission instead of merely skipping an optional feature:
 
 * **Missing platform guard.** Hermes resolves the plugin workspace for every
-  platform its environment markers admit. Playwright and faster-whisper ship no
+  platform its environment markers admit. faster-whisper and ctranslate2 ship no
   Android wheels, so an unguarded entry fails the whole ``uv lock`` even though
   the extra is never selected and the plugin is then refused
   (``sys_platform != 'android'`` is how core declares the same packages).
-* **Exact pin colliding with core.** Core pins playwright exactly in its
-  ``google-meet`` extra. Two different exact pins cannot co-install, so the
+* **Exact pin colliding with core.** Core pins some shared packages exactly in
+  its extras. Two different exact pins cannot co-install, so the
   plugin must declare a range that contains the version core pins — otherwise a
   routine core bump evicts the plugin.
 
@@ -135,7 +135,7 @@ def test_platform_specific_declarations_carry_the_android_guard():
 def test_platform_guarded_declarations_are_declared_at_all():
     """The guard test above is vacuous if the packages are not declared anymore."""
     declared = {parsed(requirement)[0].lower() for _origin, requirement in declarations()}
-    assert set(PLATFORM_GUARDED) & declared >= {"playwright", "faster-whisper"}
+    assert "faster-whisper" in declared
 
 
 def test_plugin_never_pins_exactly_a_distribution_core_pins_exactly():
@@ -164,14 +164,13 @@ def test_plugin_range_accepts_core_exact_pin():
     assert not unsatisfied, unsatisfied
 
 
-def test_playwright_floor_matches_the_oldest_supported_core_pin():
-    """The floor may not rise above a core pin the plugin still claims to support."""
-    manifest_playwright = [
+def test_cdp_dependency_accepts_supported_core_websockets_pin_without_playwright():
+    """The CDP path must co-install with Core without adding Playwright."""
+    manifest_websockets = [
         requirement
         for origin, requirement in declarations()
-        if origin == "plugin.yaml" and parsed(requirement)[0].lower() == "playwright"
+        if origin == "plugin.yaml" and parsed(requirement)[0].lower() == "websockets"
     ]
-    assert manifest_playwright, "playwright must stay declared for the install hint"
-    assert satisfies("1.62.0", parsed(manifest_playwright[0])[1]), (
-        f"{manifest_playwright[0]}: 1.62.0 is core 0.22.5's pin and must stay installable"
-    )
+    assert manifest_websockets
+    assert satisfies("15.0.1", parsed(manifest_websockets[0])[1])
+    assert not [r for _, r in declarations() if parsed(r)[0].lower() == "playwright"]

@@ -5,6 +5,7 @@ version: 2.11.0
 requires_hermes: ">=0.21.4"
 provides_hooks:
   - transform_llm_output
+  - pre_llm_call
 description: >
   MAX messenger (max.ru) gateway adapter for Hermes Agent with cross-platform
   session management and native Hermes Desktop sessions sidebar integration.
@@ -14,19 +15,13 @@ author: Realmagnum / Hermes Agent community
 license: MIT
 homepage: https://github.com/Realmagnum/hermes-max-integration
 
-# Declared for the `hermes plugins install/update` hint (never auto-installed
-# by Hermes by design). Table-as-image: playwright is the preferred HTML→PNG
-# renderer, pillow the fallback. Browser binaries need a separate step:
-#   python -m playwright install chromium   (~115 MB, one-time)
-# `sys_platform != 'android'` mirrors core: the plugin workspace is resolved
-# universally, and Android has no playwright wheels — one unguarded entry fails
-# the whole lock and admission refuses the plugin (see docs/specs/
-# 20261030-install-admission-markers.md). The range, not an exact pin, lets any
-# core playwright pin from 1.62 up to the next major resolve alongside it.
+# Declared for the `hermes plugins install/update` hint. Table rendering uses
+# the locally available Chromium via CDP and Pillow as a fallback. Browser
+# binaries are installed separately by Hermes; the plugin does not download one.
 python_dependencies:
   - "aiohttp>=3.14.3,<4"
   - "httpx>=0.28.1,<1"
-  - "playwright>=1.62,<2; sys_platform != 'android'"
+  - "websockets>=15,<17"
   - "pillow>=12.3,<14"
   - "wcwidth>=0.2,<1"
 
@@ -81,8 +76,11 @@ optional_env:
     description: "Default Max delivery target for cron/send_message, e.g. user:123 or chat:456"
     prompt: "Home channel (e.g. user:123)"
   - name: MAX_TABLE_AS_IMAGE
-    description: "Render markdown tables as images via Pillow (true/false, default: false)"
+    description: "Render markdown tables as images (true/false, default: false)"
     prompt: "Render tables as images"
+  - name: MAX_TABLE_LAYOUT
+    description: "Image layout: auto (default), table, or cards"
+    prompt: "Table image layout (auto/table/cards)"
   - name: MAX_CROSS_SESSION
     description: "Enable the owner-only session picker with buttons, including MAX-only listing (true/false, default: false)"
     prompt: "Owner-only session picker"
