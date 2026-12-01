@@ -444,6 +444,14 @@ def _coerce_str_list(value: Any) -> list[str]:
 # Group policy values accepted in config/env. Anything else fails closed.
 _GROUP_POLICIES: tuple[str, ...] = ("open", "closed", "allowlist")
 
+# Chat notices for MAX_VOICE_FAILURE_NOTICE. Deliberately plain, but telling the two cases apart:
+# nothing was synthesised, or the audio exists and could not be sent. The technical reason stays
+# in the log (WARNING).
+VOICE_FAILURE_NOTICE_TEXTS: dict[str, str] = {
+    "tts": "⚠️ Не получилось сгенерировать голосовой ответ.",
+    "upload": "⚠️ Не получилось отправить сгенерированный голосовой ответ.",
+}
+
 
 
 def _is_group(chat_id: str) -> bool:
@@ -709,6 +717,9 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         self._voice_after_text_tasks: set[asyncio.Task] = set()
         self._inbound_voice_at: dict[str, float] = {}
         self._inbound_voice_ttl: float = float(os.getenv("MAX_VOICE_INBOUND_TTL", "1800") or 1800)
+        # Core is silent in the chat when its auto voice reply fails (log only). Opt in to a short
+        # notice so a voice-first user learns why the voice is missing.
+        self._voice_failure_notice: bool = _coerce_bool(os.getenv("MAX_VOICE_FAILURE_NOTICE"), False)
 
         # Webhook settings
         self._webhook_host: str = (
@@ -2700,30 +2711,50 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             if not get_session_env("HERMES_SESSION_CHAT_ID"):
                 tokens = set_session_vars(platform=self.platform.value, chat_id=chat_id)
             audio_path = build_auto_tts_output_path(self.platform)
+            stage = "tts"  # which plain notice applies if something below raises
             raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text, output_path=audio_path)
             result = json.loads(raw)
             if not result.get("success"):
-                logger.warning("MAX: voice after text skipped: TTS failed: %s", result.get("error"))
+                await self._voice_failure(chat_id, reply_to, "tts", f"TTS: {result.get('error')}")
                 return
             paths = [str(p) for p in (result.get("file_paths") or [result.get("file_path", audio_path)])
                      if p and os.path.isfile(p)]
             if not paths:
-                logger.warning("MAX: voice after text skipped: TTS produced no audio file")
+                await self._voice_failure(chat_id, reply_to, "tts", "TTS produced no audio file")
                 return
+            stage = "upload"  # the audio exists; anything below is a delivery problem
+            noticed = False
             for path in paths:
                 sent = await self.send_voice(chat_id, path, reply_to=reply_to)
-                if not sent.success:
-                    logger.warning("MAX: voice after text: upload failed: %s", sent.error)
+                if not sent.success and not noticed:
+                    noticed = True
+                    await self._voice_failure(chat_id, reply_to, "upload", f"upload: {sent.error}")
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — a voice problem must never surface as a turn error
-            logger.warning("MAX: voice after text failed: %s: %s", type(exc).__name__, exc)
+            await self._voice_failure(chat_id, reply_to, stage, f"{type(exc).__name__}: {exc}")
         finally:
             if tokens is not None and clear_bound_vars is not None:
                 clear_bound_vars(tokens)
             for path in {audio_path, *paths} - {None}:
                 with contextlib.suppress(OSError):
                     os.unlink(path)
+
+    async def _voice_failure(self, chat_id: str, reply_to: str, stage: str, reason: str) -> None:
+        """The text is already delivered; log the reason and — only with ``MAX_VOICE_FAILURE_NOTICE``
+        (Core itself stays silent in the chat) — say so in the chat, once per voice, in plain words
+        without the technical reason. ``stage`` is ``"tts"`` (nothing was synthesised) or
+        ``"upload"`` (the audio exists but could not be sent)."""
+        logger.warning("MAX: voice after text skipped: %s", reason)
+        if not self._voice_failure_notice:
+            return
+        try:
+            sent = await self.send(chat_id, VOICE_FAILURE_NOTICE_TEXTS["tts" if stage == "tts" else "upload"],
+                                   reply_to=reply_to, voice_after_text=False)
+            if not sent.success:
+                logger.warning("MAX: voice failure notice not delivered: %s", sent.error)
+        except Exception as exc:  # noqa: BLE001 — a notice must never raise out of the voice task
+            logger.warning("MAX: voice failure notice failed: %s: %s", type(exc).__name__, exc)
 
     def _cancel_voice_after_text(self) -> list[asyncio.Task]:
         tasks: list[asyncio.Task] = list(getattr(self, "_voice_after_text_tasks", None) or ())

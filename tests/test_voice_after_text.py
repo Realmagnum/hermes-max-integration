@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import httpx
+
 from gateway.platforms.base import SendResult
 
 REPLY = "**Итог:** проверка прошла, `код` чистый." * 20  # long enough to be a real reply
@@ -158,6 +160,97 @@ async def test_tts_failure_never_touches_the_text(make_adapter, monkeypatch, cap
     assert "voice after text" in caplog.text and "429" in caplog.text
 
 
+def _failing_tts(text, output_path=None, **kwargs):
+    return json.dumps({"success": False, "error": "HTTP Error 429: Too Many Requests"})
+
+
+async def test_failure_notice_is_off_by_default_like_core(make_adapter, monkeypatch, max_api):
+    """Core stays silent in the chat when its voice fails; so does the default."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", _failing_tts)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+
+    assert len(max_api.calls("POST", "/messages")) == 1  # the reply only — no notice
+
+
+async def test_failure_notice_opt_in_tells_the_chat_once(make_adapter, monkeypatch, max_api):
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._voice_failure_notice = True
+    a._upload_send = AsyncMock(return_value=SendResult(success=False, error="HTTP 413"))
+    made: list[str] = []
+
+    def tts_two_files(text, output_path=None, **kwargs):
+        first = Path(str(output_path))
+        second = first.with_name(first.stem + ".chunk002" + first.suffix)
+        for p in (first, second):
+            p.write_bytes(b"ID3fake")
+            made.append(str(p))
+        return json.dumps({"success": True, "file_path": made[0], "file_paths": made})
+
+    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", tts_two_files)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+
+    posts = max_api.calls("POST", "/messages")
+    assert len(posts) == 2  # reply + ONE notice although two uploads failed
+    notice = max_api.json_body(posts[1])
+    assert notice["text"] == "⚠️ Не получилось отправить сгенерированный голосовой ответ."  # audio exists, sending failed
+    assert notice["link"] == {"type": "REPLY", "mid": ANCHOR}
+    assert not any(os.path.exists(p) for p in made)
+
+
+async def test_failure_notice_keeps_the_error_out_of_the_chat(make_adapter, monkeypatch, max_api, caplog):
+    """Plain words for the chat; the technical reason goes to the log only."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._voice_failure_notice = True
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", _failing_tts)
+
+    with caplog.at_level("WARNING"):
+        assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+        await _settle(a)
+
+    posts = max_api.calls("POST", "/messages")
+    assert len(posts) == 2
+    assert max_api.json_body(posts[1])["text"] == "⚠️ Не получилось сгенерировать голосовой ответ."
+    assert "429" in caplog.text  # the reason is in the log
+    a._upload_send.assert_not_awaited()
+
+
+async def test_failure_notice_is_never_voiced_and_never_raises(make_adapter, monkeypatch, max_api, caplog):
+    """The notice itself must not start a voice, and an undeliverable notice must not raise."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._voice_failure_notice = True
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", _failing_tts)
+    ok_handler = max_api.handler
+
+    def reject_notices(request: httpx.Request) -> httpx.Response:
+        response = ok_handler(request)  # records the call
+        if "⚠️" in request.content.decode("utf-8", "replace"):  # only a notice carries the warning sign
+            return httpx.Response(400, json={"message": "bad request"}, request=request)
+        return response
+
+    monkeypatch.setattr(max_api, "handler", reject_notices)
+
+    with caplog.at_level("WARNING"):
+        # The reply goes out; the notice is rejected by the API — nothing may raise out of the task.
+        assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+        await _settle(a)
+
+    assert len(max_api.calls("POST", "/messages")) == 2
+    assert a._upload_send.await_count == 0
+    assert "voice failure notice not delivered" in caplog.text
+
+
 async def test_bound_turn_context_is_inherited_not_rebound(make_adapter, monkeypatch):
     """In production ``send`` runs inside the turn (session vars still bound, cleared only in the
     caller's ``finally``): the task inherits that identity and must not bind or clear anything."""
@@ -274,3 +367,30 @@ async def test_disconnect_cancels_a_pending_voice(make_adapter, monkeypatch):
     finally:
         release.set()
     a._upload_send.assert_not_awaited()
+
+
+async def test_failure_notice_distinguishes_tts_from_upload(make_adapter, monkeypatch, max_api, tmp_path):
+    """Plain words, but the user learns whether nothing was synthesised or the audio could not be sent."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._voice_failure_notice = True
+
+    def tts_raises(text, output_path=None, **kwargs):
+        raise RuntimeError("converter down")
+
+    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", tts_raises)
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["text"] == "⚠️ Не получилось сгенерировать голосовой ответ."
+
+    audio = tmp_path / "reply.mp3"
+    audio.write_bytes(b"ID3fake")
+
+    def tts_ok(text, output_path=None, **kwargs):
+        return json.dumps({"success": True, "file_path": str(audio)})
+
+    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", tts_ok)
+    a._upload_send = AsyncMock(side_effect=RuntimeError("upload exploded"))
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["text"] == "⚠️ Не получилось отправить сгенерированный голосовой ответ."

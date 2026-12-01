@@ -121,7 +121,11 @@ the reply in the background and uploads the audio as a second message (same
 - Only the reply itself is spoken (it carries a reply anchor to the user's message). Footers,
   slash-command answers, ledger redeliveries and internal prompts (`send(..., voice_after_text=False)`)
   stay text.
-- A TTS or upload failure never touches the already delivered text — one log line.
+- A TTS or upload failure never touches the already delivered text — one log line. Core itself is
+  silent in the chat about a failed voice; `MAX_VOICE_FAILURE_NOTICE=true` adds one short plain
+  notice per voice that tells the two cases apart — "⚠️ Не получилось сгенерировать голосовой ответ." (nothing was synthesised) or
+  "⚠️ Не получилось отправить сгенерированный голосовой ответ." (the audio exists but could not be sent); never voiced itself. The technical
+  reason stays in the log.
 - `disconnect()` cancels pending voices (no upload into a closed client).
 
 ### Parameters
@@ -130,6 +134,7 @@ the reply in the background and uploads the audio as a second message (same
 |---|---|---|
 | `MAX_VOICE_AFTER_TEXT` | `false` | Voice after text (text does not wait for TTS) |
 | `MAX_VOICE_INBOUND_TTL` | `1800` | Seconds to remember "last inbound was voice" (for `voice_only`) |
+| `MAX_VOICE_FAILURE_NOTICE` | `false` | Tell the chat when the voice could not be delivered (Core stays silent) |
 
 ## Streaming
 
