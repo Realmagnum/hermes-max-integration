@@ -2583,12 +2583,18 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 )
             except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
                 # httpx timeouts stringify to '' — always log the class name,
-                # and the HTTP status when MAX actually answered.
+                # the HTTP status when MAX actually answered, and MAX's error
+                # body excerpt: a 4xx without it cannot be told apart (bad link,
+                # bad attachment, chat state) from the log alone. The envelope
+                # facts (reply link, attachment count) go in for the same reason.
                 self._note_transport_failure(exc, client)
+                http_detail = ""
+                if isinstance(exc, httpx.HTTPStatusError):
+                    http_detail = f" (HTTP {exc.response.status_code}{_http_body_snippet(exc.response)})"
                 logger.error(
-                    "MAX: send failed chunk %s/%s: %s: %s%s",
-                    idx, len(chunks), type(exc).__name__, exc,
-                    f" (HTTP {exc.response.status_code})" if isinstance(exc, httpx.HTTPStatusError) else "",
+                    "MAX: send failed chunk %s/%s: %s: %s%s [link=%s attachments=%s]",
+                    idx, len(chunks), type(exc).__name__, exc, http_detail,
+                    "reply" if reply_to else "none", len(body.get("attachments") or ()),
                 )
                 return SendResult(success=False, error="Send failed (see logs)")
 
