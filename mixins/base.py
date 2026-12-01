@@ -58,6 +58,11 @@ class MaxBaseMixin(BasePlatformAdapter):
     _background_tasks: set[asyncio.Task]
     _dm_user_ids: dict[str, str]
     _dm_chat_ids: dict[str, str]
+    # Outbound transport recovery (implemented on MaxAdapter; declared here
+    # so mixins can rotate the client after a connection-level failure).
+    _client_broken: bool
+    def _note_transport_failure(self, exc: BaseException, client: "httpx.AsyncClient | None" = None) -> None: ...
+    async def _ensure_http_client(self) -> "httpx.AsyncClient": ...
 
     def _remember_dm(self, chat_id: str | int | None, user_id: str | int | None) -> None:
         """Record bidirectional mapping between MAX DM chat_id and user_id.

@@ -140,6 +140,11 @@ _STANDALONE_SEND_POLICY = (
 _PLATFORM_ENTRY_EXTRA = (
     {"standalone_send": _STANDALONE_SEND_POLICY} if _STANDALONE_POLICY_SUPPORTED else {}
 )
+
+# A replaced outbound client is closed this many seconds after the swap: past
+# the client's own ``Timeout(30.0)``, so no request that started on it can
+# still be in flight when it is closed.
+_CLIENT_RETIRE_DELAY = 35.0
 # Text budget per chunk: MAX_MESSAGE_LENGTH minus headroom for the "(i/n)\n"
 # numbering prefix that the sender prepends to every chunk of a split message.
 OUTBOUND_CHUNK_MARGIN = 100
@@ -820,6 +825,18 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         # Runtime state
         self._http_client: httpx.AsyncClient | None = None
+        # Outbound transport recovery. The long-lived client keeps pooled
+        # connections; after a proxy/network outage those are dead and every
+        # later request fails with a transport error until the client is
+        # rebuilt. `_client_broken` is set by `_note_transport_failure()` and
+        # consumed by `_ensure_http_client()`; `_client_lock` serialises the
+        # rebuild so concurrent sends never race two fresh clients.
+        self._client_lock = asyncio.Lock()
+        self._client_broken = False
+        # Clients swapped out by a rotation are closed only after the request
+        # timeout (see `_retire_client`); shutdown closes them at once.
+        self._retired_clients: list[httpx.AsyncClient] = []
+        self._retire_timers: list[asyncio.TimerHandle] = []
         self._webhook_runner: Any = None  # aiohttp.web.AppRunner
         self._webhook_site: Any = None
         self._webhook_app: Any = None
@@ -1040,12 +1057,123 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         """
         client, self._http_client = self._http_client, None
         dl_client, self._download_client = self._download_client, None
-        for c in (client, dl_client):
+        for timer in self._retire_timers:
+            timer.cancel()
+        self._retire_timers.clear()
+        retired, self._retired_clients = self._retired_clients, []
+        for c in (client, dl_client, *retired):
             if c is not None:
-                try:
-                    await c.aclose()
-                except Exception as exc:  # noqa: BLE001 — teardown must not raise
-                    logger.debug("MAX: error closing HTTP client: %s", exc)
+                await self._aclose_quietly(c)
+
+    @staticmethod
+    async def _aclose_quietly(client: httpx.AsyncClient) -> None:
+        try:
+            await client.aclose()
+        except Exception as exc:  # noqa: BLE001 — teardown must not raise
+            logger.debug("MAX: error closing HTTP client: %s", type(exc).__name__)
+
+    def _retire_client(self, client: httpx.AsyncClient) -> None:
+        """Close a replaced client only after the request timeout has passed.
+
+        ``aclose()`` fails every request still in flight on that client
+        (httpcore cancels them), so a sibling request that started before the
+        rotation would turn into a spurious "Send failed". Deferring the close
+        past ``Timeout(30.0)`` lets those requests finish on their own; the
+        dead pool is not reused either way. ``_close_client()`` closes retired
+        clients immediately on shutdown.
+        """
+        self._retired_clients.append(client)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        def _close() -> None:
+            if client in self._retired_clients:
+                self._retired_clients.remove(client)
+            try:
+                loop.create_task(self._aclose_quietly(client))
+            except RuntimeError:  # loop already closed
+                pass
+
+        self._retire_timers.append(loop.call_later(_CLIENT_RETIRE_DELAY, _close))
+
+    def _new_http_client(self) -> httpx.AsyncClient:
+        """Build the outbound API client (same settings as ``connect()``).
+
+        A method so tests can substitute a transport without touching the
+        network, and so ``connect()`` and the recovery path cannot drift.
+        """
+        # SECURITY: Do NOT follow redirects blindly — Authorization header
+        # (token) would be forwarded to any redirect target (token leak).
+        ssl_ctx = get_max_ssl_context()
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            headers={"Authorization": self._token},
+            follow_redirects=False,
+            verify=ssl_ctx,
+        )
+
+    @staticmethod
+    def _is_transport_error(exc: BaseException) -> bool:
+        """True for connection-level failures, False for MAX API answers.
+
+        httpx raises ``TimeoutException``/``TransportError`` (connect/read/
+        write/pool timeouts, resets, DNS) when the request never got a valid
+        HTTP response; a 4xx/5xx is a normal response and leaves the pool
+        healthy. The distinction decides whether the client is rotated.
+        """
+        return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
+
+    def _note_transport_failure(self, exc: BaseException, client: httpx.AsyncClient | None = None) -> None:
+        """Mark the outbound client for rebuild on the next request.
+
+        ``client`` is the client the failed request ran on. If it is no longer
+        ``self._http_client`` (a sibling still running on an already replaced
+        client), the current client is not implicated and is left alone —
+        otherwise every rotation would provoke the next one.
+
+        Deliberately does NOT close the client here: sibling requests may
+        still be running on it, and closing under their feet would turn their
+        result into a spurious error. ``_ensure_http_client()`` retires the old
+        client only after it has been swapped out under ``_client_lock``.
+        """
+        if not self._is_transport_error(exc):
+            return
+        if client is not None and client is not self._http_client:
+            return
+        self._client_broken = True
+
+    async def _ensure_http_client(self) -> httpx.AsyncClient:
+        """Return the outbound client, rebuilding it if marked broken.
+
+        Never replays anything: the caller's request already failed and the
+        caller decides what to do (we do not resend an ambiguous POST — MAX
+        may have accepted it). This only guarantees the *next* request gets a
+        fresh pool.
+
+        Raises ``RuntimeError`` when the adapter is not connected: a client
+        must only ever be created by ``connect()`` or by a rotation of an
+        existing one, never out of ``None`` (an untracked task racing
+        ``disconnect()`` would otherwise revive a shut-down adapter).
+        """
+        client = self._http_client
+        if client is None:
+            raise RuntimeError("MAX adapter is not connected")
+        if not self._client_broken:
+            return client
+        async with self._client_lock:
+            client = self._http_client
+            if client is None:
+                raise RuntimeError("MAX adapter is not connected")
+            if not self._client_broken:
+                return client  # rebuilt by a sibling while we waited
+            fresh = self._new_http_client()
+            self._http_client = fresh
+            self._client_broken = False
+        self._retire_client(client)
+        logger.warning("MAX: outbound HTTP client rebuilt after transport failure")
+        return fresh
 
     async def _shutdown_transport(self) -> None:
         """Release everything that owns a socket: our tasks, then the client.
@@ -1136,17 +1264,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             # A no-op when this is the first connect.
             await self._shutdown_transport()
 
-            # SECURITY: Do NOT follow redirects blindly — Authorization header
-            # (token) would be forwarded to any redirect target (token leak).
-            # Redirects with Authorization are disabled; if the Max API ever
-            # needs redirects, add a limited-redirects transport for known domains.
-            ssl_ctx = get_max_ssl_context()
-            self._http_client = httpx.AsyncClient(
-                timeout=httpx.Timeout(30.0),
-                headers={"Authorization": self._token},
-                follow_redirects=False,
-                verify=ssl_ctx,
-            )
+            # SECURITY: redirect policy is owned by ``_new_http_client()``
+            # (Authorization must never be forwarded to a redirect target).
+            self._client_broken = False
+            self._http_client = self._new_http_client()
             self._download_client = httpx.AsyncClient(
                 timeout=httpx.Timeout(self._inbound_media_timeout),
                 follow_redirects=False,
@@ -2433,8 +2554,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             if reply_to:
                 body["link"] = {"type": "REPLY", "mid": reply_to}
 
+            client = None
             try:
-                resp = await self._http_client.post(
+                # A transport failure on a previous send marks the client as
+                # broken; this rebuilds it before the request goes out.
+                client = await self._ensure_http_client()
+                resp = await client.post(
                     f"{MAX_API_BASE}/messages",
                     params=params,
                     json=body,
@@ -2457,7 +2582,14 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     raw_response=data,
                 )
             except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
-                logger.error("MAX: send failed chunk %s/%s: %s", idx, len(chunks), exc)
+                # httpx timeouts stringify to '' — always log the class name,
+                # and the HTTP status when MAX actually answered.
+                self._note_transport_failure(exc, client)
+                logger.error(
+                    "MAX: send failed chunk %s/%s: %s: %s%s",
+                    idx, len(chunks), type(exc).__name__, exc,
+                    f" (HTTP {exc.response.status_code})" if isinstance(exc, httpx.HTTPStatusError) else "",
+                )
                 return SendResult(success=False, error="Send failed (see logs)")
 
         if len(chunks) > 1:
@@ -2515,8 +2647,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         text = content[:MAX_MESSAGE_LENGTH - 3] + "..." if len(content) > MAX_MESSAGE_LENGTH else content
         text = self._convert_markdown_tables(text)
         body = {"text": text, "format": "markdown"}
+        client = None
         try:
-            resp = await self._http_client.put(
+            client = await self._ensure_http_client()
+            resp = await client.put(
                 f"{MAX_API_BASE}/messages",
                 params={"message_id": state.message_id},
                 json=body,
@@ -2526,7 +2660,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             await self.send_typing(state.chat_id)
             return SendResult(success=True, message_id=state.message_id, raw_response=resp.json())
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
-            logger.error("MAX: edit_message failed: %s", e)
+            self._note_transport_failure(e, client)
+            logger.error("MAX: edit_message failed: %s: %s", type(e).__name__, e)
             return SendResult(success=False, error="Edit failed (see logs)", retryable=True)
 
     def _schedule_flush(self, state: _StreamEditState) -> None:
@@ -2622,7 +2757,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             resp.raise_for_status()
             return SendResult(success=True, message_id=message_id)
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
-            logger.error("MAX: delete_message failed: %s", e)
+            self._note_transport_failure(e, self._http_client)
+            logger.error("MAX: delete_message failed: %s: %s", type(e).__name__, e)
             return SendResult(success=False, error="Delete failed (see logs)", retryable=True)
 
     @trace_remote_image
