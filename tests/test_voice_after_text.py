@@ -13,7 +13,6 @@ text is delivered. The on/off decision per chat stays Core's (``/voice`` sets,
 
 import asyncio
 import json
-import logging
 import os
 import threading
 from pathlib import Path
