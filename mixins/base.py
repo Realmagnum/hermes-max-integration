@@ -29,6 +29,19 @@ def _http_body_snippet(resp: Any, limit: int = 200) -> str:
     return f": {text[:limit]}" if text else ""
 
 
+def _message_recipient_params(target: str) -> dict[str, str]:
+    """Resolve message recipients; explicit namespaces take precedence over sign."""
+    parts = target.split(":", 1)
+    if len(parts) > 1:
+        namespace, target_id = parts
+        return {"chat_id" if namespace == "chat" else "user_id": target_id}
+    try:
+        is_chat = int(target) < 0
+    except (ValueError, TypeError):
+        is_chat = False
+    return {"chat_id" if is_chat else "user_id": target}
+
+
 class MaxBaseMixin(BasePlatformAdapter):
     """
     Base mixin for MAX Platform Adapter.
@@ -45,6 +58,11 @@ class MaxBaseMixin(BasePlatformAdapter):
     _background_tasks: set[asyncio.Task]
     _dm_user_ids: dict[str, str]
     _dm_chat_ids: dict[str, str]
+    # Outbound transport recovery (implemented on MaxAdapter; declared here
+    # so mixins can rotate the client after a connection-level failure).
+    _client_broken: bool
+    def _note_transport_failure(self, exc: BaseException, client: httpx.AsyncClient | None = None) -> None: ...
+    async def _ensure_http_client(self) -> httpx.AsyncClient: ...
 
     def _remember_dm(self, chat_id: str | int | None, user_id: str | int | None) -> None:
         """Record bidirectional mapping between MAX DM chat_id and user_id.

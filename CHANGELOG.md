@@ -4,6 +4,13 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [Unreleased]
 
+- **Voice after text (`MAX_VOICE_AFTER_TEXT`, default off):** with the flag on the adapter answers Core's auto-TTS probe with False, so the text goes out at once instead of waiting for the whole synthesis, and voices the reply itself in the background (`text_to_speech_tool` → `send_voice`, reply anchor kept, temp file removed). Core keeps the whether-to-speak decision (`/voice`, `voice.auto_tts`, `voice_only` scope); footers, slash-command answers, ledger redeliveries and internal prompts (`send(..., voice_after_text=False)`, e.g. an open clarify question) are not spoken; a TTS/upload failure never touches the delivered text (and, unlike Core, can say so in the chat with `MAX_VOICE_FAILURE_NOTICE=true`, one short plain notice per voice, distinct for a failed synthesis and a failed upload; reason in the log); `disconnect()` cancels pending voices. [Contract](docs/specs/20261201-voice-after-text.md).
+- **Typed destinations:** preserve explicit `chat:` / `user:` namespaces through the public Core parser, including positive chat IDs, without bypassing authorization. [Contract](docs/specs/20261128-typed-destination-parser.md).
+
+- **Typed audio:** normalize WAV/FLAC/M4A through the existing audio preparation before typed upload, retain MP3/OGG passthrough and recheck the resulting artifact. [Contract](docs/specs/20261128-typed-audio-preparation.md).
+
+- **Media recipients:** route bare negative IDs through `chat_id` in local image/file/audio/video sends and standalone text/media sends; preserve explicit `user:` / `chat:` targets and resolve known bare DM chat IDs in the adapter. Upload/readiness/security policies are unchanged. [MR-001–004](docs/specs/20261119-media-recipient-routing.md).
+
 - **httpx range expansion:** expand `httpx` upper bound to `<1` (from `<0.29`) in `pyproject.toml` and `plugin.yaml` to prevent lock/admission collisions when Hermes Core upgrades to future 0.x releases.
 - **Dependency audit scope:** scope CI's `dependency-audit` job strictly to the plugin's own dependencies and optional extras (`[test,stt,tables]`). The plugin is decoupled from upstream Core runtime advisories (`pyjwt`, `certifi`, and `browser-harness` pinning `pillow==12.3.0`); plugin-level dependencies audit completely clean.
 - **Pillow range bump:** allow `pillow<14` (raised from `<13`) in extra `tables` and `plugin.yaml` so systems with Pillow 13.0+ (closing CVE-2026-112400 and related advisories) resolve cleanly; all 16 table-rendering and cache-invalidation tests verified against Pillow 13.0.0.

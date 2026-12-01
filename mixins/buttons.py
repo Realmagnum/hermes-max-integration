@@ -97,13 +97,22 @@ class ButtonsMixin(MaxBaseMixin):
         if not target_id:
             return
 
+        # Goes through the recovery path on purpose: the typing indicator runs
+        # BEFORE send() in a typical reply, so a dead pool is usually hit here
+        # first. Swallowing that failure without marking the client would make
+        # the following send() eat the same 30 s timeout.
+        client = self._http_client
+        if client is None:
+            return
         try:
-            await self._http_client.post(
+            client = await self._ensure_http_client()
+            await client.post(
                 f"{MAX_API_BASE}/chats/{target_id}/actions",
                 json={"action": api_action},
                 timeout=httpx.Timeout(3.0),
             )
         except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
+            self._note_transport_failure(exc, client)
             logger.debug("MAX: send_action failed for chat %s (target %s): %s", chat_id, target_id, exc)
 
     async def _post_interactive(
@@ -151,7 +160,8 @@ class ButtonsMixin(MaxBaseMixin):
             mid = str((d.get("message", {}).get("body", {}) or {}).get("mid", ""))
             return SendResult(success=True, message_id=mid, raw_response=d)
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
-            logger.error("MAX: interactive send failed: %s", e)
+            self._note_transport_failure(e, self._http_client)
+            logger.error("MAX: interactive send failed: %s: %s", type(e).__name__, e)
             return SendResult(success=False, error="Interactive send failed (see logs)")
 
     async def send_buttons(
@@ -346,5 +356,6 @@ class ButtonsMixin(MaxBaseMixin):
                 )["choices"] = list(choices)
             return result
         else:
-            # Open-ended — just send the question as plain text
-            return await self.send(chat_id, question, reply_to=reply_to, metadata=metadata)
+            # Open-ended — just send the question as plain text (not "the reply": no voice)
+            return await self.send(chat_id, question, reply_to=reply_to, metadata=metadata,
+                                   voice_after_text=False)

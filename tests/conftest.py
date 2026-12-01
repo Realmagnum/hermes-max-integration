@@ -30,6 +30,14 @@ import pytest
 # Load `__init__.py` under a fixed private namespace instead, then alias the
 # resulting `adapter` submodule to the top-level name the tests expect.
 _PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+# The documented plugin tools.py is not Core's top-level tools package.
+# Prefer the actual installed Core root before path-based test imports.
+import hermes_cli
+
+sys.path.insert(0, str(Path(hermes_cli.__file__).resolve().parent.parent))
+# Pytest later prepends the plugin checkout again; pin the actual Core package
+# before that so its registry cannot resolve to the plugin's tools.py.
+importlib.import_module("tools.registry")
 _NAMESPACE = "hermes_max_plugin_under_test"
 
 if _NAMESPACE not in sys.modules:
@@ -204,6 +212,9 @@ MAX_ENV_VARS = (
     "MAX_GROUP_ALLOWED_CHATS",
     "MAX_CROSS_SESSION",
     "MAX_TABLE_AS_IMAGE",
+    "MAX_VOICE_AFTER_TEXT",
+    "MAX_VOICE_INBOUND_TTL",
+    "MAX_VOICE_FAILURE_NOTICE",
 )
 
 
