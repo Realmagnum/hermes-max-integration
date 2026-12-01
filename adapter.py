@@ -2699,7 +2699,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         tokens = None
         clear_bound_vars = None
         try:
-            from gateway.session_context import clear_session_vars, get_session_env, set_session_vars
+            from gateway.session_context import (
+                clear_session_vars,
+                get_session_env,
+                set_session_vars,
+            )
             from tools.tts_text_normalize import _strip_markdown_for_tts
             from tools.tts_tool import text_to_speech_tool
             clear_bound_vars = clear_session_vars

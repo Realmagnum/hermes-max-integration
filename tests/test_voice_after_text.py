@@ -19,7 +19,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
-
 from gateway.platforms.base import SendResult
 
 REPLY = "**Итог:** проверка прошла, `код` чистый." * 20  # long enough to be a real reply
@@ -253,7 +252,11 @@ async def test_failure_notice_is_never_voiced_and_never_raises(make_adapter, mon
 async def test_bound_turn_context_is_inherited_not_rebound(make_adapter, monkeypatch):
     """In production ``send`` runs inside the turn (session vars still bound, cleared only in the
     caller's ``finally``): the task inherits that identity and must not bind or clear anything."""
-    from gateway.session_context import clear_session_vars, get_session_env, set_session_vars
+    from gateway.session_context import (
+        clear_session_vars,
+        get_session_env,
+        set_session_vars,
+    )
 
     for name in ("HERMES_SESSION_PROFILE", "HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID"):
         monkeypatch.delenv(name, raising=False)
