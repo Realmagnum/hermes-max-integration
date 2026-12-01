@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import json
 import logging
 import mimetypes
 import os
@@ -46,6 +47,7 @@ from gateway.platforms.base import (
     MessageEvent,
     MessageType,
     SendResult,
+    build_auto_tts_output_path,
     cache_audio_from_bytes,
     cache_document_from_bytes,
     cache_image_from_bytes,
@@ -698,6 +700,16 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if self._table_as_image:
             self._table_image_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
+        # Voice reply AFTER the text. Core's auto voice reply speaks BEFORE the text, so the text
+        # waits for the whole synthesis (183 s for a 2200-char reply on 2026-12-01) and a platform
+        # restart inside that window drops the text while the voice still goes out. With the flag
+        # on, Core's probe reads False and the adapter voices the reply once the text is delivered.
+        self._voice_after_text: bool = _coerce_bool(
+            os.getenv("MAX_VOICE_AFTER_TEXT") or extra.get("voice_after_text", False), False)
+        self._voice_after_text_tasks: set[asyncio.Task] = set()
+        self._inbound_voice_at: dict[str, float] = {}
+        self._inbound_voice_ttl: float = float(os.getenv("MAX_VOICE_INBOUND_TTL", "1800") or 1800)
+
         # Webhook settings
         self._webhook_host: str = (
             os.getenv("MAX_WEBHOOK_HOST")
@@ -1324,6 +1336,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
     async def disconnect(self) -> None:
         """Shut down the adapter (idempotent, tolerates partial-init state)."""
         self._running = False
+        # A reply already delivered as text may still be synthesizing its voice; it must not
+        # upload into a disconnected client.
+        pending_voice = self._cancel_voice_after_text()
+        if pending_voice:
+            await asyncio.gather(*pending_voice, return_exceptions=True)
         try:
             await self._shutdown_transport()
         finally:
@@ -1779,6 +1796,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return None
 
         msg_type = self._derive_message_type(text, media_types)
+        if msg_type == MessageType.VOICE:
+            self._note_inbound_voice(scoped_chat_id)
 
         source = self.build_source(
             chat_id=scoped_chat_id,
@@ -2473,8 +2492,14 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         content: str,
         reply_to: str | None = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        voice_after_text: bool | None = None,
     ) -> SendResult:
-        """Send a text message, automatically chunking if over limit."""
+        """Send a text message, automatically chunking if over limit.
+
+        ``voice_after_text=False`` opts this one message out of the voice-after-text feature
+        (internal callers that reuse ``send`` for non-reply prompts, e.g. an open clarify question).
+        """
         if not self._http_client:
             return SendResult(success=False, error="Not connected")
 
@@ -2600,7 +2625,111 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         if len(chunks) > 1:
             logger.info("MAX: split outbound message into %s chunks for %s", len(chunks), chat_id)
+        if last_result is not None and last_result.success:
+            self._schedule_voice_after_text(chat_id, content, reply_to, allowed=voice_after_text)
         return last_result or SendResult(success=False, error="No content to send")
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Voice reply after the text (MAX_VOICE_AFTER_TEXT)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def _should_auto_tts_for_chat(self, chat_id: str) -> bool:
+        """Core asks this before synthesizing its own voice reply AHEAD of the text.
+
+        With voice-after-text on the answer is False — otherwise the text still waits for Core's
+        TTS — and the adapter voices the reply itself once the text is delivered
+        (``_voice_after_text_for_chat`` holds the real decision).
+        """
+        if self._voice_after_text:
+            return False
+        return super()._should_auto_tts_for_chat(chat_id)
+
+    def _voice_after_text_for_chat(self, chat_id: str) -> bool:
+        """Same decision as Core's ``_should_send_voice_reply`` (/voice sets, ``voice.auto_tts``,
+        ``voice_only`` scope); only the order of text and voice differs."""
+        if not super()._should_auto_tts_for_chat(chat_id):
+            return False
+        if getattr(self, "_auto_tts_mode", "all") == "voice_only":
+            return self._last_inbound_was_voice(chat_id)
+        return True
+
+    def _note_inbound_voice(self, chat_id: str) -> None:
+        self._inbound_voice_at[chat_id] = time.monotonic()
+        if len(self._inbound_voice_at) > 1000:
+            for stale in sorted(self._inbound_voice_at, key=lambda k: self._inbound_voice_at[k])[:500]:
+                self._inbound_voice_at.pop(stale, None)
+
+    def _last_inbound_was_voice(self, chat_id: str) -> bool:
+        seen_at = self._inbound_voice_at.get(chat_id)
+        return seen_at is not None and time.monotonic() - seen_at <= self._inbound_voice_ttl
+
+    def _schedule_voice_after_text(self, chat_id: str, content: str, reply_to: str | None,
+                                   allowed: bool | None = None) -> None:
+        """Voice only the reply itself: it answers a message (reply anchor). Footers, slash-command
+        answers and ledger redeliveries arrive through ``send`` without one and stay text; internal
+        callers pass ``voice_after_text=False`` for prompts that are not the reply."""
+        if allowed is False:
+            return
+        if not (self._voice_after_text and reply_to and self._voice_after_text_for_chat(chat_id)):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._synthesize_and_send_voice(chat_id, content, reply_to))
+        self._voice_after_text_tasks.add(task)
+        task.add_done_callback(self._voice_after_text_tasks.discard)
+
+    async def _synthesize_and_send_voice(self, chat_id: str, content: str, reply_to: str) -> None:
+        """Core's ``_send_voice_reply`` after the fact: same tool, same temp-file hygiene, never
+        touches the already-delivered text."""
+        audio_path: str | None = None
+        paths: list[str] = []
+        tokens = None
+        clear_bound_vars = None
+        try:
+            from gateway.session_context import clear_session_vars, get_session_env, set_session_vars
+            from tools.tts_text_normalize import _strip_markdown_for_tts
+            from tools.tts_tool import text_to_speech_tool
+            clear_bound_vars = clear_session_vars
+            tts_text = _strip_markdown_for_tts(content)
+            if not tts_text:
+                return
+            # ``send`` runs after the turn cleared its session vars; the per-chat voice route
+            # reads them, so bind this chat for this task's context only.
+            if not get_session_env("HERMES_SESSION_CHAT_ID"):
+                tokens = set_session_vars(platform=self.platform.value, chat_id=chat_id)
+            audio_path = build_auto_tts_output_path(self.platform)
+            raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text, output_path=audio_path)
+            result = json.loads(raw)
+            if not result.get("success"):
+                logger.warning("MAX: voice after text skipped: TTS failed: %s", result.get("error"))
+                return
+            paths = [str(p) for p in (result.get("file_paths") or [result.get("file_path", audio_path)])
+                     if p and os.path.isfile(p)]
+            if not paths:
+                logger.warning("MAX: voice after text skipped: TTS produced no audio file")
+                return
+            for path in paths:
+                sent = await self.send_voice(chat_id, path, reply_to=reply_to)
+                if not sent.success:
+                    logger.warning("MAX: voice after text: upload failed: %s", sent.error)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — a voice problem must never surface as a turn error
+            logger.warning("MAX: voice after text failed: %s: %s", type(exc).__name__, exc)
+        finally:
+            if tokens is not None and clear_bound_vars is not None:
+                clear_bound_vars(tokens)
+            for path in {audio_path, *paths} - {None}:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+
+    def _cancel_voice_after_text(self) -> list[asyncio.Task]:
+        tasks: list[asyncio.Task] = list(getattr(self, "_voice_after_text_tasks", None) or ())
+        for task in tasks:
+            task.cancel()
+        return tasks
 
     @staticmethod
     def _edit_state_key(chat_id: str, message_id: str) -> str:

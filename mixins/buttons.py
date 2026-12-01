@@ -356,5 +356,6 @@ class ButtonsMixin(MaxBaseMixin):
                 )["choices"] = list(choices)
             return result
         else:
-            # Open-ended — just send the question as plain text
-            return await self.send(chat_id, question, reply_to=reply_to, metadata=metadata)
+            # Open-ended — just send the question as plain text (not "the reply": no voice)
+            return await self.send(chat_id, question, reply_to=reply_to, metadata=metadata,
+                                   voice_after_text=False)

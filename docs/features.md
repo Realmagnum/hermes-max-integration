@@ -105,6 +105,32 @@ python -m pip install Pillow                # fallback renderer
 - Ensure `draw.textlength()` is used (not `wcswidth * 0.6`)
 - Add 5px buffer to width
 
+## Voice Reply After Text
+
+By default Core's auto voice reply (`voice.auto_tts`) synthesizes the whole reply **before** the text
+goes out: the text waits for the full synthesis (measured 2026-12-01: a 2226-char reply — 183 s),
+and a platform restart inside that window drops the text while the voice still arrives later
+("voice without text").
+
+With `MAX_VOICE_AFTER_TEXT=true` the order changes: the text goes out at once, the adapter voices
+the reply in the background and uploads the audio as a second message (same
+`text_to_speech_tool` → `send_voice` chain, same temp file hygiene).
+
+- The decision *whether* to speak stays Core's: per-chat `/voice on|off|all|voice`, `voice.auto_tts`,
+  the `voice_only` scope (voice only on voice input).
+- Only the reply itself is spoken (it carries a reply anchor to the user's message). Footers,
+  slash-command answers, ledger redeliveries and internal prompts (`send(..., voice_after_text=False)`)
+  stay text.
+- A TTS or upload failure never touches the already delivered text — one log line.
+- `disconnect()` cancels pending voices (no upload into a closed client).
+
+### Parameters
+
+| Variable | Default | Description |
+|---|---|---|
+| `MAX_VOICE_AFTER_TEXT` | `false` | Voice after text (text does not wait for TTS) |
+| `MAX_VOICE_INBOUND_TTL` | `1800` | Seconds to remember "last inbound was voice" (for `voice_only`) |
+
 ## Streaming
 
 ### How it works
