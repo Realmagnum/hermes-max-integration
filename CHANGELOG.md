@@ -4,6 +4,8 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [Unreleased]
 
+- **Adaptive table and list delivery:** use isolated Chromium through CDP for compact tables or cards, with automatic and explicit layout selection; cards include a copyable text representation and, when possible, arrive with it in one MAX message. The user confirmed the combined message. [TBL specification](docs/specs/20261104-table-renderer-evaluation.md).
+
 - **httpx range expansion:** expand `httpx` upper bound to `<1` (from `<0.29`) in `pyproject.toml` and `plugin.yaml` to prevent lock/admission collisions when Hermes Core upgrades to future 0.x releases.
 - **Dependency audit scope:** scope CI's `dependency-audit` job strictly to the plugin's own dependencies and optional extras (`[test,stt,tables]`). The plugin is decoupled from upstream Core runtime advisories (`pyjwt`, `certifi`, and `browser-harness` pinning `pillow==12.3.0`); plugin-level dependencies audit completely clean.
 - **Pillow range bump:** allow `pillow<14` (raised from `<13`) in extra `tables` and `plugin.yaml` so systems with Pillow 13.0+ (closing CVE-2026-112400 and related advisories) resolve cleanly; all 16 table-rendering and cache-invalidation tests verified against Pillow 13.0.0.
