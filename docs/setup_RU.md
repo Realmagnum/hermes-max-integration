@@ -4,7 +4,7 @@
 
 Минимальный поддерживаемый Core: **>=0.21.4**. Минимальный поддерживаемый Python: **>=3.12** (проверено на Python 3.12 с minimum Core 0.21.4 и Python 3.14 с current Core; Python 3.11 не поддерживается). Точный релизный fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` использует Python 3.12: этот релиз требует Python >=3.11,<3.14. Более поздние baseline/current исходники используют Python 3.14. Изолированный кандидат с минимальным Core прошёл свою полную тестовую suite и проверку совместимости зависимостей 2026-10-13; датированные результаты и ограничения сохранены в [evidence приёмки каталога](specs/20261013-catalog-review-137501_RU.md).
 
-Версия плагина определяется в `plugin.yaml`. Команда `python scripts/check-doc-claims.py` проверяет, что pytest обнаруживает **917 тестов**. Результаты предыдущих проверок зафиксированы отдельно.
+Версия плагина определяется в `plugin.yaml`. Команда `python scripts/check-doc-claims.py` проверяет, что pytest обнаруживает **948 тестов**. Результаты предыдущих проверок зафиксированы отдельно.
 
 Ответы агента MAX только с MEDIA markers получают первое имя файла через публичный output hook Core до доставки. Прямая отправка вложений также использует имя файла либо `File`, если имя недоступно; авторские подписи сохраняются. См. [контракты подписей](specs/20261013-media-caption_RU.md). Прямой `hermes send` и пути cron без этого hook по-прежнему требуют текста, например `report.pdf MEDIA:/path/report.pdf`.
 
@@ -41,7 +41,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_ALLOW_ALL_USERS` | ❌ | `false` | Разрешить всех пользователей |
 | `MAX_GROUP_ALLOWED_USERS` | ❌ | — | Пользователи, которым разрешён доступ в группы |
 | `MAX_GROUP_ALLOWED_CHATS` | ❌ | — | Группы, в которых боту разрешено работать |
-| `MAX_TABLE_AS_IMAGE` | ❌ | `false` | Рендерить таблицы в PNG (Playwright, запасной вариант Pillow) |
+| `MAX_TABLE_AS_IMAGE` | ❌ | `false` | Рендерить таблицы в PNG (Playwright, запасной вариант Pillow). Для плотных таблиц Pillow может расширить холст до 3600 пикселей, не уменьшая шрифт. Если ни одна раскладка не подходит, таблица отправляется текстом. |
 | `MAX_AUTO_INSTALL_PLAYWRIGHT` | ❌ | `false` | Автоматически установить Playwright и Chromium при первом рендере |
 | `MAX_HOME_CHANNEL` | ❌ | — | Канал по умолчанию для cron/send_message |
 | `MAX_HOME_CHANNEL_NAME` | ❌ | — | Имя канала по умолчанию |
