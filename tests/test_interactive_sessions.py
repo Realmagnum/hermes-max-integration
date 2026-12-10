@@ -197,10 +197,10 @@ class TestInteractiveSessionPicker:
 
     @pytest.mark.asyncio
     async def test_sess_005_refresh_action(self):
-        """SESS-005: refresh deletes old message and posts a fresh picker."""
+        """SESS-005 / PCK-004: refresh updates existing picker in place via edit_message_id."""
         a = make_adapter(OWNER_CFG)
         a.delete_message = AsyncMock(return_value=SendResult(success=True))
-        a._post_session_picker = AsyncMock()
+        a._post_session_picker = AsyncMock(return_value={"message_id": "mid-picker-refresh"})
 
         interaction_id = "refreshsess"
         mid = "mid-picker-refresh"
@@ -217,8 +217,9 @@ class TestInteractiveSessionPicker:
             f"session:{interaction_id}:refresh", user_id="42", scoped_chat=chat, message_id=mid,
         )
         assert res is None
-        a.delete_message.assert_called_once_with(chat, mid)
+        a.delete_message.assert_not_called()
         assert a._post_session_picker.called
+        assert a._post_session_picker.await_args.kwargs.get("edit_message_id") == mid
         assert interaction_id not in a._session_picker_state
 
     @pytest.mark.asyncio
