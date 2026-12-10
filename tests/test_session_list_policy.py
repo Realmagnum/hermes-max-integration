@@ -93,7 +93,13 @@ def test_max_filter_precedes_limit_in_real_database(tmp_path, monkeypatch):
             db.create_session(f"cli-{i}", source="cli")
             db.set_session_title(f"cli-{i}", f"Needle {i}")
         db.create_session("archived-max", source="max")
-        db.set_session_archived("archived-max", True)
+        if hasattr(db, "set_session_archived"):
+            db.set_session_archived("archived-max", True)
+        else:
+            import sqlite3
+
+            with sqlite3.connect(tmp_path / "state.db") as conn:
+                conn.execute("UPDATE sessions SET archived = 1 WHERE id = ?", ("archived-max",))
         real_db = hermes_state.SessionDB
         monkeypatch.setattr(hermes_state, "SessionDB", lambda: real_db(db_path=tmp_path / "state.db"))
         a = make_adapter()
