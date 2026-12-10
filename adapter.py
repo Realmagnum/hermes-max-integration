@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import json
 import logging
 import mimetypes
 import os
@@ -53,6 +54,19 @@ from gateway.platforms.base import (
     cache_document_from_bytes,
     cache_image_from_bytes,
 )
+
+try:
+    from gateway.platforms.base import build_auto_tts_output_path
+except ImportError:  # pragma: no cover — older Hermes core (<0.23)
+    def build_auto_tts_output_path(_platform: Any) -> str:
+        import tempfile
+        import uuid
+
+        audio_path = os.path.join(
+            tempfile.gettempdir(), "hermes_voice", f"tts_reply_{uuid.uuid4().hex[:12]}.mp3",
+        )
+        os.makedirs(os.path.dirname(audio_path), exist_ok=True)
+        return audio_path
 
 from .mixins.media_diagnostics import (
     batch_operation,
@@ -225,6 +239,11 @@ _STANDALONE_SEND_POLICY = (
 _PLATFORM_ENTRY_EXTRA = (
     {"standalone_send": _STANDALONE_SEND_POLICY} if _STANDALONE_POLICY_SUPPORTED else {}
 )
+
+# A replaced outbound client is closed this many seconds after the swap: past
+# the client's own ``Timeout(30.0)``, so no request that started on it can
+# still be in flight when it is closed.
+_CLIENT_RETIRE_DELAY = 35.0
 # Text budget per chunk: MAX_MESSAGE_LENGTH minus headroom for the "(i/n)\n"
 # numbering prefix that the sender prepends to every chunk of a split message.
 OUTBOUND_CHUNK_MARGIN = 100
@@ -522,6 +541,14 @@ def _coerce_str_list(value: Any) -> list[str]:
 # Group policy values accepted in config/env. Anything else fails closed.
 _GROUP_POLICIES: tuple[str, ...] = ("open", "closed", "allowlist")
 
+# Chat notices for MAX_VOICE_FAILURE_NOTICE. Deliberately plain, but telling the two cases apart:
+# nothing was synthesised, or the audio exists and could not be sent. The technical reason stays
+# in the log (WARNING).
+VOICE_FAILURE_NOTICE_TEXTS: dict[str, str] = {
+    "tts": "⚠️ Не получилось сгенерировать голосовой ответ.",
+    "upload": "⚠️ Не получилось отправить сгенерированный голосовой ответ.",
+}
+
 
 
 def _is_group(chat_id: str) -> bool:
@@ -787,6 +814,19 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if self._table_as_image:
             self._table_image_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
+        # Voice reply AFTER the text. Core's auto voice reply speaks BEFORE the text, so the text
+        # waits for the whole synthesis (183 s for a 2200-char reply on 2026-12-01) and a platform
+        # restart inside that window drops the text while the voice still goes out. With the flag
+        # on, Core's probe reads False and the adapter voices the reply once the text is delivered.
+        self._voice_after_text: bool = _coerce_bool(
+            os.getenv("MAX_VOICE_AFTER_TEXT") or extra.get("voice_after_text", False), False)
+        self._voice_after_text_tasks: set[asyncio.Task] = set()
+        self._inbound_voice_at: dict[str, float] = {}
+        self._inbound_voice_ttl: float = float(os.getenv("MAX_VOICE_INBOUND_TTL", "1800") or 1800)
+        # Core is silent in the chat when its auto voice reply fails (log only). Opt in to a short
+        # notice so a voice-first user learns why the voice is missing.
+        self._voice_failure_notice: bool = _coerce_bool(os.getenv("MAX_VOICE_FAILURE_NOTICE"), False)
+
         # Webhook settings
         self._webhook_host: str = (
             os.getenv("MAX_WEBHOOK_HOST")
@@ -914,6 +954,18 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         # Runtime state
         self._http_client: httpx.AsyncClient | None = None
+        # Outbound transport recovery. The long-lived client keeps pooled
+        # connections; after a proxy/network outage those are dead and every
+        # later request fails with a transport error until the client is
+        # rebuilt. `_client_broken` is set by `_note_transport_failure()` and
+        # consumed by `_ensure_http_client()`; `_client_lock` serialises the
+        # rebuild so concurrent sends never race two fresh clients.
+        self._client_lock = asyncio.Lock()
+        self._client_broken = False
+        # Clients swapped out by a rotation are closed only after the request
+        # timeout (see `_retire_client`); shutdown closes them at once.
+        self._retired_clients: list[httpx.AsyncClient] = []
+        self._retire_timers: list[asyncio.TimerHandle] = []
         self._webhook_runner: Any = None  # aiohttp.web.AppRunner
         self._webhook_site: Any = None
         self._webhook_app: Any = None
@@ -1135,12 +1187,123 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         """
         client, self._http_client = self._http_client, None
         dl_client, self._download_client = self._download_client, None
-        for c in (client, dl_client):
+        for timer in self._retire_timers:
+            timer.cancel()
+        self._retire_timers.clear()
+        retired, self._retired_clients = self._retired_clients, []
+        for c in (client, dl_client, *retired):
             if c is not None:
-                try:
-                    await c.aclose()
-                except Exception as exc:  # noqa: BLE001 — teardown must not raise
-                    logger.debug("MAX: error closing HTTP client: %s", exc)
+                await self._aclose_quietly(c)
+
+    @staticmethod
+    async def _aclose_quietly(client: httpx.AsyncClient) -> None:
+        try:
+            await client.aclose()
+        except Exception as exc:  # noqa: BLE001 — teardown must not raise
+            logger.debug("MAX: error closing HTTP client: %s", type(exc).__name__)
+
+    def _retire_client(self, client: httpx.AsyncClient) -> None:
+        """Close a replaced client only after the request timeout has passed.
+
+        ``aclose()`` fails every request still in flight on that client
+        (httpcore cancels them), so a sibling request that started before the
+        rotation would turn into a spurious "Send failed". Deferring the close
+        past ``Timeout(30.0)`` lets those requests finish on their own; the
+        dead pool is not reused either way. ``_close_client()`` closes retired
+        clients immediately on shutdown.
+        """
+        self._retired_clients.append(client)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        def _close() -> None:
+            if client in self._retired_clients:
+                self._retired_clients.remove(client)
+            try:
+                loop.create_task(self._aclose_quietly(client))
+            except RuntimeError:  # loop already closed
+                pass
+
+        self._retire_timers.append(loop.call_later(_CLIENT_RETIRE_DELAY, _close))
+
+    def _new_http_client(self) -> httpx.AsyncClient:
+        """Build the outbound API client (same settings as ``connect()``).
+
+        A method so tests can substitute a transport without touching the
+        network, and so ``connect()`` and the recovery path cannot drift.
+        """
+        # SECURITY: Do NOT follow redirects blindly — Authorization header
+        # (token) would be forwarded to any redirect target (token leak).
+        ssl_ctx = get_max_ssl_context()
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0),
+            headers={"Authorization": self._token},
+            follow_redirects=False,
+            verify=ssl_ctx,
+        )
+
+    @staticmethod
+    def _is_transport_error(exc: BaseException) -> bool:
+        """True for connection-level failures, False for MAX API answers.
+
+        httpx raises ``TimeoutException``/``TransportError`` (connect/read/
+        write/pool timeouts, resets, DNS) when the request never got a valid
+        HTTP response; a 4xx/5xx is a normal response and leaves the pool
+        healthy. The distinction decides whether the client is rotated.
+        """
+        return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
+
+    def _note_transport_failure(self, exc: BaseException, client: httpx.AsyncClient | None = None) -> None:
+        """Mark the outbound client for rebuild on the next request.
+
+        ``client`` is the client the failed request ran on. If it is no longer
+        ``self._http_client`` (a sibling still running on an already replaced
+        client), the current client is not implicated and is left alone —
+        otherwise every rotation would provoke the next one.
+
+        Deliberately does NOT close the client here: sibling requests may
+        still be running on it, and closing under their feet would turn their
+        result into a spurious error. ``_ensure_http_client()`` retires the old
+        client only after it has been swapped out under ``_client_lock``.
+        """
+        if not self._is_transport_error(exc):
+            return
+        if client is not None and client is not self._http_client:
+            return
+        self._client_broken = True
+
+    async def _ensure_http_client(self) -> httpx.AsyncClient:
+        """Return the outbound client, rebuilding it if marked broken.
+
+        Never replays anything: the caller's request already failed and the
+        caller decides what to do (we do not resend an ambiguous POST — MAX
+        may have accepted it). This only guarantees the *next* request gets a
+        fresh pool.
+
+        Raises ``RuntimeError`` when the adapter is not connected: a client
+        must only ever be created by ``connect()`` or by a rotation of an
+        existing one, never out of ``None`` (an untracked task racing
+        ``disconnect()`` would otherwise revive a shut-down adapter).
+        """
+        client = self._http_client
+        if client is None:
+            raise RuntimeError("MAX adapter is not connected")
+        if not self._client_broken:
+            return client
+        async with self._client_lock:
+            client = self._http_client
+            if client is None:
+                raise RuntimeError("MAX adapter is not connected")
+            if not self._client_broken:
+                return client  # rebuilt by a sibling while we waited
+            fresh = self._new_http_client()
+            self._http_client = fresh
+            self._client_broken = False
+        self._retire_client(client)
+        logger.warning("MAX: outbound HTTP client rebuilt after transport failure")
+        return fresh
 
     async def _shutdown_transport(self) -> None:
         """Release everything that owns a socket: our tasks, then the client.
@@ -1231,17 +1394,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             # A no-op when this is the first connect.
             await self._shutdown_transport()
 
-            # SECURITY: Do NOT follow redirects blindly — Authorization header
-            # (token) would be forwarded to any redirect target (token leak).
-            # Redirects with Authorization are disabled; if the Max API ever
-            # needs redirects, add a limited-redirects transport for known domains.
-            ssl_ctx = get_max_ssl_context()
-            self._http_client = httpx.AsyncClient(
-                timeout=httpx.Timeout(30.0),
-                headers={"Authorization": self._token},
-                follow_redirects=False,
-                verify=ssl_ctx,
-            )
+            # SECURITY: redirect policy is owned by ``_new_http_client()``
+            # (Authorization must never be forwarded to a redirect target).
+            self._client_broken = False
+            self._http_client = self._new_http_client()
             self._download_client = httpx.AsyncClient(
                 timeout=httpx.Timeout(self._inbound_media_timeout),
                 follow_redirects=False,
@@ -1298,6 +1454,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
     async def disconnect(self) -> None:
         """Shut down the adapter (idempotent, tolerates partial-init state)."""
         self._running = False
+        # A reply already delivered as text may still be synthesizing its voice; it must not
+        # upload into a disconnected client.
+        pending_voice = self._cancel_voice_after_text()
+        if pending_voice:
+            await asyncio.gather(*pending_voice, return_exceptions=True)
         try:
             await self._shutdown_transport()
         finally:
@@ -1765,6 +1926,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return None
 
         msg_type = self._derive_message_type(text, media_types)
+        if msg_type == MessageType.VOICE:
+            self._note_inbound_voice(scoped_chat_id)
 
         source = self.build_source(
             chat_id=scoped_chat_id,
@@ -2459,8 +2622,14 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         content: str,
         reply_to: str | None = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        voice_after_text: bool | None = None,
     ) -> SendResult:
-        """Send a text message, automatically chunking if over limit."""
+        """Send a text message, automatically chunking if over limit.
+
+        ``voice_after_text=False`` opts this one message out of the voice-after-text feature
+        (internal callers that reuse ``send`` for non-reply prompts, e.g. an open clarify question).
+        """
         if not self._http_client:
             return SendResult(success=False, error="Not connected")
 
@@ -2633,8 +2802,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             if reply_to:
                 body["link"] = {"type": "REPLY", "mid": reply_to}
 
+            client = None
             try:
-                resp = await self._http_client.post(
+                # A transport failure on a previous send marks the client as
+                # broken; this rebuilds it before the request goes out.
+                client = await self._ensure_http_client()
+                resp = await client.post(
                     f"{MAX_API_BASE}/messages",
                     params={**params, "disable_link_preview": "true"} if plain_main else params,
                     json=body,
@@ -2659,7 +2832,20 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 if idx == 1 and card_copies:
                     copy_reply_mid = last_result.message_id or None
             except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
-                logger.error("MAX: send failed chunk %s/%s: %s", idx, len(chunks), exc)
+                # httpx timeouts stringify to '' — always log the class name,
+                # the HTTP status when MAX actually answered, and MAX's error
+                # body excerpt: a 4xx without it cannot be told apart (bad link,
+                # bad attachment, chat state) from the log alone. The envelope
+                # facts (reply link, attachment count) go in for the same reason.
+                self._note_transport_failure(exc, client)
+                http_detail = ""
+                if isinstance(exc, httpx.HTTPStatusError):
+                    http_detail = f" (HTTP {exc.response.status_code}{_http_body_snippet(exc.response)})"
+                logger.error(
+                    "MAX: send failed chunk %s/%s: %s: %s%s [link=%s attachments=%s]",
+                    idx, len(chunks), type(exc).__name__, exc, http_detail,
+                    "reply" if reply_to else "none", len(body.get("attachments") or ()),
+                )
                 return SendResult(success=False, error="Send failed (see logs)")
 
         # Send copyable values as plain text in separate messages.  Markdown
@@ -2736,7 +2922,146 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         if len(chunks) > 1:
             logger.info("MAX: split outbound message into %s chunks for %s", len(chunks), chat_id)
+        if last_result is not None and last_result.success:
+            self._schedule_voice_after_text(chat_id, content, reply_to, allowed=voice_after_text)
         return last_result or SendResult(success=False, error="No content to send")
+
+    # ═════════════════════════════════════════════════════════════════════
+    # Voice reply after the text (MAX_VOICE_AFTER_TEXT)
+    # ═════════════════════════════════════════════════════════════════════
+
+    def _should_auto_tts_for_chat(self, chat_id: str) -> bool:
+        """Core asks this before synthesizing its own voice reply AHEAD of the text.
+
+        With voice-after-text on the answer is False — otherwise the text still waits for Core's
+        TTS — and the adapter voices the reply itself once the text is delivered
+        (``_voice_after_text_for_chat`` holds the real decision).
+        """
+        if self._voice_after_text:
+            return False
+        return super()._should_auto_tts_for_chat(chat_id)
+
+    def _voice_after_text_for_chat(self, chat_id: str) -> bool:
+        """Same decision as Core's ``_should_send_voice_reply`` (/voice sets, ``voice.auto_tts``,
+        ``voice_only`` scope); only the order of text and voice differs."""
+        if not super()._should_auto_tts_for_chat(chat_id):
+            return False
+        if getattr(self, "_auto_tts_mode", "all") == "voice_only":
+            return self._last_inbound_was_voice(chat_id)
+        return True
+
+    def _note_inbound_voice(self, chat_id: str) -> None:
+        self._inbound_voice_at[chat_id] = time.monotonic()
+        if len(self._inbound_voice_at) > 1000:
+            for stale in sorted(self._inbound_voice_at, key=lambda k: self._inbound_voice_at[k])[:500]:
+                self._inbound_voice_at.pop(stale, None)
+
+    def _last_inbound_was_voice(self, chat_id: str) -> bool:
+        seen_at = self._inbound_voice_at.get(chat_id)
+        return seen_at is not None and time.monotonic() - seen_at <= self._inbound_voice_ttl
+
+    def _schedule_voice_after_text(self, chat_id: str, content: str, reply_to: str | None,
+                                   allowed: bool | None = None) -> None:
+        """Voice only the reply itself: it answers a message (reply anchor). Footers, slash-command
+        answers and ledger redeliveries arrive through ``send`` without one and stay text; internal
+        callers pass ``voice_after_text=False`` for prompts that are not the reply."""
+        if allowed is False:
+            return
+        if not (self._voice_after_text and reply_to and self._voice_after_text_for_chat(chat_id)):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._synthesize_and_send_voice(chat_id, content, reply_to))
+        self._voice_after_text_tasks.add(task)
+        task.add_done_callback(self._voice_after_text_tasks.discard)
+
+    async def _synthesize_and_send_voice(self, chat_id: str, content: str, reply_to: str) -> None:
+        """Core's ``_send_voice_reply`` after the fact: same tool, same temp-file hygiene, never
+        touches the already-delivered text."""
+        audio_path: str | None = None
+        paths: list[str] = []
+        tokens = None
+        clear_bound_vars = None
+        stage = "tts"  # which plain notice applies if something below raises
+        try:
+            from gateway.session_context import (
+                clear_session_vars,
+                get_session_env,
+                set_session_vars,
+            )
+            try:
+                from tools.tts_text_normalize import _strip_markdown_for_tts
+            except ImportError:
+                try:
+                    from tools.tts_tool import (
+                        _strip_markdown_for_tts,  # type: ignore[attr-defined]
+                    )
+                except ImportError:
+                    def _strip_markdown_for_tts(value: str) -> str:
+                        cleaned = re.sub(r"```.*?```", " ", value, flags=re.DOTALL)
+                        cleaned = re.sub(r"[`*_~#>\[\]]+", "", cleaned)
+                        return re.sub(r"\s+", " ", cleaned).strip()
+            from tools.tts_tool import text_to_speech_tool
+            clear_bound_vars = clear_session_vars
+            tts_text = _strip_markdown_for_tts(content)
+            if not tts_text:
+                return
+            # ``send`` runs after the turn cleared its session vars; the per-chat voice route
+            # reads them, so bind this chat for this task's context only.
+            if not get_session_env("HERMES_SESSION_CHAT_ID"):
+                tokens = set_session_vars(platform=self.platform.value, chat_id=chat_id)
+            audio_path = build_auto_tts_output_path(self.platform)
+            raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text, output_path=audio_path)
+            result = json.loads(raw)
+            if not result.get("success"):
+                await self._voice_failure(chat_id, reply_to, "tts", f"TTS: {result.get('error')}")
+                return
+            paths = [str(p) for p in (result.get("file_paths") or [result.get("file_path", audio_path)])
+                     if p and os.path.isfile(p)]
+            if not paths:
+                await self._voice_failure(chat_id, reply_to, "tts", "TTS produced no audio file")
+                return
+            stage = "upload"  # the audio exists; anything below is a delivery problem
+            noticed = False
+            for path in paths:
+                sent = await self.send_voice(chat_id, path, reply_to=reply_to)
+                if not sent.success and not noticed:
+                    noticed = True
+                    await self._voice_failure(chat_id, reply_to, "upload", f"upload: {sent.error}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — a voice problem must never surface as a turn error
+            await self._voice_failure(chat_id, reply_to, stage, f"{type(exc).__name__}: {exc}")
+        finally:
+            if tokens is not None and clear_bound_vars is not None:
+                clear_bound_vars(tokens)
+            for path in {audio_path, *paths} - {None}:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+
+    async def _voice_failure(self, chat_id: str, reply_to: str, stage: str, reason: str) -> None:
+        """The text is already delivered; log the reason and — only with ``MAX_VOICE_FAILURE_NOTICE``
+        (Core itself stays silent in the chat) — say so in the chat, once per voice, in plain words
+        without the technical reason. ``stage`` is ``"tts"`` (nothing was synthesised) or
+        ``"upload"`` (the audio exists but could not be sent)."""
+        logger.warning("MAX: voice after text skipped: %s", reason)
+        if not self._voice_failure_notice:
+            return
+        try:
+            sent = await self.send(chat_id, VOICE_FAILURE_NOTICE_TEXTS["tts" if stage == "tts" else "upload"],
+                                   reply_to=reply_to, voice_after_text=False)
+            if not sent.success:
+                logger.warning("MAX: voice failure notice not delivered: %s", sent.error)
+        except Exception as exc:  # noqa: BLE001 — a notice must never raise out of the voice task
+            logger.warning("MAX: voice failure notice failed: %s: %s", type(exc).__name__, exc)
+
+    def _cancel_voice_after_text(self) -> list[asyncio.Task]:
+        tasks: list[asyncio.Task] = list(getattr(self, "_voice_after_text_tasks", None) or ())
+        for task in tasks:
+            task.cancel()
+        return tasks
 
     @staticmethod
     def _edit_state_key(chat_id: str, message_id: str) -> str:
@@ -2790,8 +3115,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         text = content[:MAX_MESSAGE_LENGTH - 3] + "..." if len(content) > MAX_MESSAGE_LENGTH else content
         text = self._convert_markdown_tables(text)
         body = {"text": text, "format": "markdown"}
+        client = None
         try:
-            resp = await self._http_client.put(
+            client = await self._ensure_http_client()
+            resp = await client.put(
                 f"{MAX_API_BASE}/messages",
                 params={"message_id": state.message_id},
                 json=body,
@@ -2801,7 +3128,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             await self.send_typing(state.chat_id)
             return SendResult(success=True, message_id=state.message_id, raw_response=resp.json())
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
-            logger.error("MAX: edit_message failed: %s", e)
+            self._note_transport_failure(e, client)
+            logger.error("MAX: edit_message failed: %s: %s", type(e).__name__, e)
             return SendResult(success=False, error="Edit failed (see logs)", retryable=True)
 
     def _schedule_flush(self, state: _StreamEditState) -> None:
@@ -2897,7 +3225,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             resp.raise_for_status()
             return SendResult(success=True, message_id=message_id)
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
-            logger.error("MAX: delete_message failed: %s", e)
+            self._note_transport_failure(e, self._http_client)
+            logger.error("MAX: delete_message failed: %s: %s", type(e).__name__, e)
             return SendResult(success=False, error="Delete failed (see logs)", retryable=True)
 
     @trace_remote_image

@@ -242,10 +242,12 @@ class MediaUploadMixin(MaxBaseMixin):
             return None
 
         diagnostic_stage = "upload_url"
+        client = None
         try:
             # Step 1: get upload URL
             media_begin("upload_url")
-            resp = await self._http_client.post(f"{MAX_API_BASE}/uploads", params={"type": media_type})
+            client = await self._ensure_http_client()
+            resp = await client.post(f"{MAX_API_BASE}/uploads", params={"type": media_type})
             media_event("upload_url", "success" if resp.status_code == 200 else "error", status=resp.status_code, attempt=1)
             if resp.status_code != 200:
                 return None
@@ -288,6 +290,12 @@ class MediaUploadMixin(MaxBaseMixin):
                     first = next(iter(upload_data["photos"].values()), {})
                     token = first.get("token") if isinstance(first, dict) else None
                 return token if isinstance(token, str) and token else None
-        except Exception:  # noqa: BLE001 — adapter must not crash on transport/API errors
+        except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
             media_event(diagnostic_stage, "error", attempt=1)
+            # No second INFO+ record here: the media-diagnostics row above is the
+            # single final record, and exception text can carry private CDN URLs.
+            # Rotate the client on a connection-level failure (the dead pool would
+            # fail every later request too); the next send logs the rebuild.
+            self._note_transport_failure(exc, client)
+            logger.debug("MAX: upload %s failed: %s", diagnostic_stage, type(exc).__name__)
             return None
