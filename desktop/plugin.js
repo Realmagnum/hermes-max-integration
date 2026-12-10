@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const PLUGIN_ID = 'max-sessions-sidebar'
+const BACKEND_PLUGIN_ID = 'max-platform'
 const PLUGIN_NAME = 'MAX Messenger Sessions'
 const PLUGIN_ROUTE = '/max-sessions'
 
@@ -227,15 +228,21 @@ async function fetchAllSessionRows() {
     if (!isInvalidParamsError(error)) throw error
     // The legacy handler rejects the authority-only `scope` key; it already
     // returns stored and live rows, so one un-scoped call is the fallback.
-    const res = await host.request('session.list', base)
-    return Array.isArray(res?.sessions) ? res.sessions : []
+    try {
+      const res = await host.request('session.list', base)
+      return Array.isArray(res?.sessions) ? res.sessions : []
+    } catch (fallbackError) {
+      if (!isInvalidParamsError(fallbackError)) throw fallbackError
+      const res = await host.request('session.list', {})
+      return Array.isArray(res?.sessions) ? res.sessions : []
+    }
   }
 }
 
 async function fetchPluginStatus() {
   if (!host.request) return null
   try {
-    const res = await host.request(`plugin.${PLUGIN_ID}.status`, {})
+    const res = await host.request(`plugin.${BACKEND_PLUGIN_ID}.status`, {})
     return res && typeof res === 'object' ? res : null
   } catch {
     return null
@@ -402,6 +409,7 @@ function MaxSessionsView() {
                 placeholder: t('search'),
                 value: search,
                 onChange: e => setSearch(e.target.value),
+                style: { paddingLeft: 28 },
                 className: 'h-8 pl-8 pr-3 text-xs bg-muted/30 border-border/80 focus-visible:ring-1 focus-visible:ring-primary rounded-md'
               })
             ]
