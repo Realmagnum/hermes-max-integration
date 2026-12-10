@@ -13,6 +13,7 @@ MAX_MESSAGE_LENGTH = 4000
 PICKER_TTL_SECONDS = 900.0
 QUOTE_LIMIT = 96
 CONTEXT_QUOTE_LIMIT = 280
+RESUME_TAIL_CHUNK_LIMIT = 3600  # conservative headroom below MAX's 4000-char limit
 SOURCE_EMOJI = {
     "cli": "💻", "telegram": "📱", "max": "🟣", "discord": "🎮",
     "webui": "🌐", "desktop": "🖥️", "api_server": "🔌", "cron": "⏰",
@@ -120,15 +121,16 @@ class SessionsMixin(MaxBaseMixin):
             db.close()
 
     @staticmethod
-    def _session_context(session_id: str) -> tuple[str, str, str]:
-        """Return (first user message, latest user/assistant message and role)."""
+    def _session_context_with_tail(session_id: str) -> tuple[str, str, str, list[tuple[str, str]]]:
+        """Return (first user message, latest user/assistant message, role, last 2 messages)."""
         from hermes_state import SessionDB
 
         first = last = role = ""
+        tail: list[tuple[str, str]] = []
         try:
             messages = SessionDB().get_messages(session_id, include_ancestors=True)
         except Exception:  # noqa: BLE001 — context reminder is best-effort
-            return first, last, role
+            return first, last, role, tail
         for message in messages:
             content = message.get("content")
             if not isinstance(content, str) or not content.strip():
@@ -138,7 +140,60 @@ class SessionsMixin(MaxBaseMixin):
                 first = content
             if msg_role in {"user", "assistant"}:
                 last, role = content, msg_role
+                tail.append((msg_role, content))
+        return first, last, role, tail[-2:]
+
+    @staticmethod
+    def _session_context(session_id: str) -> tuple[str, str, str]:
+        """Return (first user message, latest user/assistant message and role)."""
+        first, last, role, _tail = SessionsMixin._session_context_with_tail(session_id)
         return first, last, role
+
+    def _format_tail_chunks(self, role: str, content: str) -> list[str]:
+        """Format one replayed history message into chunks <= RESUME_TAIL_CHUNK_LIMIT."""
+        label = "🤖 **Агент:**\n" if role == "assistant" else "👤 **Вы:**\n"
+        text = content.strip()
+        if not text:
+            return []
+        if len(label) + len(text) <= RESUME_TAIL_CHUNK_LIMIT:
+            return [label + text]
+
+        splitter = getattr(self, "_split_outbound_text", None)
+
+        def _split(value: str, budget: int) -> list[str]:
+            if callable(splitter):
+                return splitter(value, limit=budget)
+            return [value[i : i + budget] for i in range(0, len(value), budget)]
+
+        # Reserve headroom for role label + "(i/n)\n" prefix on every chunk.
+        base_budget = max(1, RESUME_TAIL_CHUNK_LIMIT - len(label))
+        chunks = _split(text, base_budget)
+        for _ in range(8):
+            if len(chunks) <= 1:
+                break
+            prefix_len = len(f"({len(chunks)}/{len(chunks)})\n")
+            budget = max(1, RESUME_TAIL_CHUNK_LIMIT - len(label) - prefix_len)
+            renumbered = _split(text, budget)
+            if len(renumbered) == len(chunks):
+                chunks = renumbered
+                break
+            chunks = renumbered
+
+        total = len(chunks)
+        if total == 1:
+            return [label + chunks[0]]
+        return [
+            f"{label}({idx}/{total})\n{part}" if idx == 1 else f"({idx}/{total})\n{part}"
+            for idx, part in enumerate(chunks, start=1)
+        ]
+
+    async def _send_session_tail(self, scoped_chat: str, tail: list[tuple[str, str]]) -> None:
+        """Send up to 2 recent user/assistant messages in full without triggering auto-TTS."""
+        if not getattr(self, "_sessions_resume_full_tail", True) or not tail:
+            return
+        for msg_role, msg_content in tail:
+            for chunk in self._format_tail_chunks(msg_role, msg_content):
+                await self.send(scoped_chat, chunk, voice_after_text=False)
 
     async def _handle_cross_sessions(self, text: str, chat_id: str, user_id: str = "") -> None:
         """Handle /sessions and /resume (no-arg) with an owner‑only picker.
@@ -255,10 +310,11 @@ class SessionsMixin(MaxBaseMixin):
         if not session_id:
             return None
         try:
-            first, last, role = await asyncio.to_thread(self._session_context, session_id)
+            first, last, role, tail = await asyncio.to_thread(self._session_context_with_tail, session_id)
         except Exception as exc:  # noqa: BLE001 — context reminder is best-effort
             logger.debug("MAX: session context unavailable: %s", exc)
             first = last = role = ""
+            tail = []
         await self._remove_picker_message(scoped_chat, message_id, "✅ Сессия выбрана")
         event = self._session_resume_event(scoped_chat, user_id, session_id, interaction_id)
 
@@ -271,11 +327,13 @@ class SessionsMixin(MaxBaseMixin):
         if session_key and hasattr(self, "register_post_delivery_callback"):
             async def _post_card() -> None:
                 await self.send(scoped_chat, confirmation)
+                await self._send_session_tail(scoped_chat, tail)
 
             self.register_post_delivery_callback(session_key, _post_card)
             event._max_session_confirmation = confirmation
         else:
             await self.send(scoped_chat, confirmation)
+            await self._send_session_tail(scoped_chat, tail)
         return event
 
     async def _remove_picker_message(self, chat_id: str, message_id: str, fallback: str) -> None:

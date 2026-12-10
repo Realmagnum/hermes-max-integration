@@ -95,6 +95,9 @@ optional_env:
   - name: MAX_SESSIONS_DEFAULT_ALL
     description: "List all platforms for /sessions by default (true/false, default false)"
     prompt: "Show all platforms by default"
+  - name: MAX_SESSIONS_RESUME_FULL_TAIL
+    description: "Send the last 2 full user/assistant messages into chat after switching via /sessions (true/false, default: true)"
+    prompt: "Replay last 2 full messages on /sessions switch"
   - name: MAX_EDIT_THROTTLE
     description: "Minimum seconds between streaming edits of the same message (default: 0.2). Applies per chat/message; content queued inside the window is flushed automatically."
     prompt: "Streaming edit throttle in seconds (e.g. 0.2)"
@@ -141,6 +144,11 @@ config_schema:
     default: false
     required: false
     description: "Show sessions from all platforms by default on /sessions"
+  sessions_resume_full_tail:
+    type: bool
+    default: true
+    required: false
+    description: "Replay the last 2 non-empty user/assistant messages in full after switching via /sessions"
   edit_throttle:
     type: float
     default: 0.2

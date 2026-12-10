@@ -269,3 +269,134 @@ class TestInteractiveSessionPicker:
         assert "Deploy Traefik" in first
         assert "Traefik deployed" in last
         assert role == "assistant"
+
+    @staticmethod
+    async def _flush_post_delivery(adapter, event) -> None:
+        if hasattr(adapter, "_source_session_key") and hasattr(adapter, "pop_post_delivery_callback"):
+            post_cb = adapter.pop_post_delivery_callback(adapter._source_session_key(event.source))
+            if post_cb:
+                await post_cb()
+
+    def test_srt_001_resume_full_tail_config_default_and_override(self, monkeypatch):
+        """SRT-001: MAX_SESSIONS_RESUME_FULL_TAIL defaults to True; env overrides YAML."""
+        assert make_adapter(OWNER_CFG)._sessions_resume_full_tail is True
+        assert make_adapter({**OWNER_CFG, "sessions_resume_full_tail": False})._sessions_resume_full_tail is False
+        monkeypatch.setenv("MAX_SESSIONS_RESUME_FULL_TAIL", "true")
+        assert make_adapter({**OWNER_CFG, "sessions_resume_full_tail": False})._sessions_resume_full_tail is True
+        monkeypatch.setenv("MAX_SESSIONS_RESUME_FULL_TAIL", "false")
+        assert make_adapter({**OWNER_CFG, "sessions_resume_full_tail": True})._sessions_resume_full_tail is False
+
+    @pytest.mark.asyncio
+    async def test_srt_002_and_004_pick_replays_last_two_messages_separately_without_voice(self):
+        """SRT-002 & SRT-004: replays last 2 non-empty user/assistant messages separately with voice_after_text=False."""
+        FakeSessionDB.messages["sess-tg-0987654321"] = [
+            {"role": "system", "content": "System prompt must be skipped"},
+            {"role": "user", "content": "Older user question"},
+            {"role": "assistant", "content": "Older assistant reply"},
+            {"role": "user", "content": "Latest user prompt"},
+            {"role": "tool", "content": "Tool output must be skipped"},
+            {"role": "assistant", "content": "   "},
+            {"role": "assistant", "content": "Latest assistant answer"},
+        ]
+        a = make_adapter(OWNER_CFG)
+        a.delete_message = AsyncMock(return_value=SendResult(success=True))
+        a.send = AsyncMock(return_value=SendResult(success=True))
+
+        record = a._register_interaction(
+            "session", "srttail1", owner_user_id="42", chat_id="user:42", message_id="mid-1", ttl=100.0,
+        )
+        record["rows"] = FakeSessionDB.rows
+        a._session_picker_state["srttail1"] = record
+
+        event = await a._handle_session_callback(
+            "session:srttail1:pick:2", user_id="42", scoped_chat="user:42", message_id="mid-1",
+        )
+        await self._flush_post_delivery(a, event)
+
+        # Call 0: confirmation card; Call 1: latest user; Call 2: latest assistant
+        assert a.send.await_count == 3
+        user_call = a.send.await_args_list[1]
+        assistant_call = a.send.await_args_list[2]
+        assert user_call.args == ("user:42", "👤 **Вы:**\nLatest user prompt")
+        assert user_call.kwargs == {"voice_after_text": False}
+        assert assistant_call.args == ("user:42", "🤖 **Агент:**\nLatest assistant answer")
+        assert assistant_call.kwargs == {"voice_after_text": False}
+
+    @pytest.mark.asyncio
+    async def test_srt_003_long_tail_message_chunks_conservatively_under_3600(self):
+        """SRT-003: long replayed messages split into chunks strictly <= 3600 chars."""
+        long_reply = "\n".join(f"Line {i}: " + ("x" * 90) for i in range(60))
+        assert len(long_reply) > 5000
+        FakeSessionDB.messages["sess-tg-0987654321"] = [
+            {"role": "user", "content": "Run full report"},
+            {"role": "assistant", "content": long_reply},
+        ]
+        a = make_adapter(OWNER_CFG)
+        a.delete_message = AsyncMock(return_value=SendResult(success=True))
+        a.send = AsyncMock(return_value=SendResult(success=True))
+
+        record = a._register_interaction(
+            "session", "srtchunk", owner_user_id="42", chat_id="user:42", message_id="mid-2", ttl=100.0,
+        )
+        record["rows"] = FakeSessionDB.rows
+        a._session_picker_state["srtchunk"] = record
+
+        event = await a._handle_session_callback(
+            "session:srtchunk:pick:2", user_id="42", scoped_chat="user:42", message_id="mid-2",
+        )
+        await self._flush_post_delivery(a, event)
+
+        tail_calls = a.send.await_args_list[1:]
+        assert len(tail_calls) >= 3  # 1 user + >=2 chunks for long assistant reply
+        assert tail_calls[0].args[1] == "👤 **Вы:**\nRun full report"
+        assistant_chunks = [c.args[1] for c in tail_calls[1:]]
+        assert all(len(chunk) <= 3600 for chunk in assistant_chunks)
+        assert all(c.kwargs == {"voice_after_text": False} for c in tail_calls)
+        assert assistant_chunks[0].startswith("🤖 **Агент:**\n(1/")
+        assert "Line 0:" in assistant_chunks[0]
+        assert "Line 59:" in assistant_chunks[-1]
+
+    @pytest.mark.asyncio
+    async def test_srt_005_disabled_flag_skips_full_tail_replay(self):
+        """SRT-005: when sessions_resume_full_tail=False, only the confirmation card is sent."""
+        a = make_adapter({**OWNER_CFG, "sessions_resume_full_tail": False})
+        a.delete_message = AsyncMock(return_value=SendResult(success=True))
+        a.send = AsyncMock(return_value=SendResult(success=True))
+
+        record = a._register_interaction(
+            "session", "srtoff", owner_user_id="42", chat_id="user:42", message_id="mid-3", ttl=100.0,
+        )
+        record["rows"] = FakeSessionDB.rows
+        a._session_picker_state["srtoff"] = record
+
+        event = await a._handle_session_callback(
+            "session:srtoff:pick:2", user_id="42", scoped_chat="user:42", message_id="mid-3",
+        )
+        await self._flush_post_delivery(a, event)
+
+        assert a.send.await_count == 1
+        assert "✅ **Активная сессия:**" in a.send.await_args_list[0].args[1]
+
+    @pytest.mark.asyncio
+    async def test_srt_005_store_error_still_completes_session_switch(self, monkeypatch):
+        """SRT-005: DB read errors never break session switching."""
+        monkeypatch.setattr(
+            FakeSessionDB, "get_messages",
+            lambda _self, _sid, include_ancestors=True: (_ for _ in ()).throw(RuntimeError("db locked")),
+        )
+        a = make_adapter(OWNER_CFG)
+        a.delete_message = AsyncMock(return_value=SendResult(success=True))
+        a.send = AsyncMock(return_value=SendResult(success=True))
+
+        record = a._register_interaction(
+            "session", "srterr", owner_user_id="42", chat_id="user:42", message_id="mid-4", ttl=100.0,
+        )
+        record["rows"] = FakeSessionDB.rows
+        a._session_picker_state["srterr"] = record
+
+        event = await a._handle_session_callback(
+            "session:srterr:pick:2", user_id="42", scoped_chat="user:42", message_id="mid-4",
+        )
+        assert event is not None and event.text == "/resume --all sess-tg-0987654321"
+        await self._flush_post_delivery(a, event)
+        assert a.send.await_count == 1

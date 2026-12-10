@@ -888,6 +888,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         self._sessions_default_all = _coerce_bool(
             os.getenv("MAX_SESSIONS_DEFAULT_ALL", extra.get("sessions_default_all", False)), False,
         )
+        self._sessions_resume_full_tail = _coerce_bool(
+            os.getenv("MAX_SESSIONS_RESUME_FULL_TAIL", extra.get("sessions_resume_full_tail", True)),
+            True,
+        )
         raw_cross_users = os.getenv("MAX_CROSS_SESSION_USERS") or extra.get("cross_session_users", "")
         if isinstance(raw_cross_users, (list, tuple, set)):
             raw_cross_users = ",".join(str(value) for value in raw_cross_users)
@@ -4175,7 +4179,8 @@ def _env_enablement() -> dict | None:
         extra["cross_session"] = _coerce_bool(cross, True)
 
     for key, env_name in (("sessions_limit", "MAX_SESSIONS_LIMIT"),
-                          ("sessions_default_all", "MAX_SESSIONS_DEFAULT_ALL")):
+                          ("sessions_default_all", "MAX_SESSIONS_DEFAULT_ALL"),
+                          ("sessions_resume_full_tail", "MAX_SESSIONS_RESUME_FULL_TAIL")):
         if env_name in os.environ:
             extra[key] = os.environ[env_name]
 
@@ -4219,6 +4224,7 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "cross_session_users": "MAX_CROSS_SESSION_USERS",
         "sessions_limit": "MAX_SESSIONS_LIMIT",
         "sessions_default_all": "MAX_SESSIONS_DEFAULT_ALL",
+        "sessions_resume_full_tail": "MAX_SESSIONS_RESUME_FULL_TAIL",
         "table_as_image": "MAX_TABLE_AS_IMAGE",
         "table_layout": "MAX_TABLE_LAYOUT",
     }
