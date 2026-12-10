@@ -79,26 +79,28 @@ async def test_pillow_supports_cyrillic_when_real_font_has_glyphs(make_adapter, 
     assert inst._upload.await_args.args[0].endswith('.png')
 
 @pytest.mark.asyncio
-async def test_pillow_refuses_unsafe_long_word_wrap(make_adapter, monkeypatch, tmp_path):
+async def test_pillow_wraps_long_word_losslessly(make_adapter, monkeypatch, tmp_path):
     inst = make_adapter(extra={'table_as_image': True, 'table_layout': 'table'})
     inst._table_image_dir = tmp_path
     monkeypatch.setattr(table_renderer, 'render_html_to_png', AsyncMock(return_value=False))
     inst._upload = AsyncMock(return_value='token')
     value = 'W' * 100
-    assert await inst._render_table_as_image(['| Name |', '|---|', '| ' + value + ' |']) is None
-    inst._upload.assert_not_awaited()
+    token = await inst._render_table_as_image(['| Name |', '|---|', '| ' + value + ' |'])
+    assert token == 'token' and token.layout == 'table'
+    assert inst._upload.await_args.args[0].endswith('.png')
 
 
 @pytest.mark.asyncio
-async def test_pillow_refuses_table_wider_than_supported_limit(make_adapter, monkeypatch, tmp_path):
+async def test_pillow_widens_dense_table_within_supported_limit(make_adapter, monkeypatch, tmp_path):
     inst = make_adapter(extra={'table_as_image': True, 'table_layout': 'table'})
     inst._table_image_dir = tmp_path
     monkeypatch.setattr(table_renderer, 'render_html_to_png', AsyncMock(return_value=False))
     inst._upload = AsyncMock(return_value='token')
     cells = ['word' * 30 for _ in range(6)]
     lines = ['| ' + ' | '.join('ABCDEF') + ' |', '| ' + ' | '.join(['---'] * 6) + ' |', '| ' + ' | '.join(cells) + ' |']
-    assert await inst._render_table_as_image(lines) is None
-    inst._upload.assert_not_awaited()
+    token = await inst._render_table_as_image(lines)
+    assert token == 'token' and token.layout == 'table'
+    assert inst._upload.await_args.args[0].endswith('.png')
 
 
 @pytest.mark.asyncio

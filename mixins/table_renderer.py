@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import os
 import re
 import unicodedata
-import uuid
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from functools import lru_cache, partial
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 
 from .base import MaxBaseMixin
 from .table_cdp import _png_dimensions, render_html_to_png
@@ -25,6 +32,81 @@ class TableImageToken(str):
     def __getnewargs__(self):
         return str(self), self.layout
 
+# All cold Pillow work, including planning, shares one worker per module
+# generation. Uploads are independent and do not occupy the render slot.
+_PILLOW_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="max-table-pillow")
+_PILLOW_MAX_IN_FLIGHT = 5  # distinct cold keys, including the running job
+
+
+@dataclass
+class _PillowJob:
+    render: Callable[[], bool]
+    started: bool = False
+    waiters: set[Future[bool]] = field(default_factory=set)
+
+
+class _PillowQueue:
+    def __init__(self):
+        self._lock = Lock()
+        self._jobs: dict[Path, _PillowJob] = {}
+        self._draining = False
+
+    async def render(self, key: Path, render: Callable[[], bool]) -> bool:
+        with self._lock:
+            job = self._jobs.get(key)
+            if job is None:
+                if len(self._jobs) >= _PILLOW_MAX_IN_FLIGHT:
+                    return False  # new keys use the existing text fallback under load
+                job = self._jobs[key] = _PillowJob(render)
+            # Each waiter owns its future: cancellation neither propagates to
+            # other callers nor leaves callbacks attached to a shared future.
+            waiter: Future[bool] = Future()
+            job.waiters.add(waiter)
+            if not self._draining:
+                try:
+                    _PILLOW_WORKER.submit(self._drain)
+                except RuntimeError:  # executor shutdown: fall back to text
+                    del self._jobs[key]
+                    return False
+                self._draining = True
+        try:
+            return await asyncio.wrap_future(waiter)
+        finally:
+            with self._lock:
+                job.waiters.discard(waiter)
+                if not job.waiters and not job.started:
+                    del self._jobs[key]
+
+    def _drain(self) -> None:
+        # Submit one drain, not one executor item per key. Cancelled queued
+        # jobs are removed outright, even if Pillow is still busy.
+        while True:
+            with self._lock:
+                if not self._jobs:
+                    self._draining = False
+                    return
+                key = next(iter(self._jobs))
+                job = self._jobs[key]
+                job.started = True
+            error = None
+            try:
+                result = job.render()
+            except BaseException as exc:  # noqa: BLE001 — isolate jobs like executor work items
+                result, error = False, exc
+            with self._lock:
+                del self._jobs[key]
+                waiters = tuple(job.waiters)
+                job.waiters.clear()
+            for waiter in waiters:
+                if waiter.set_running_or_notify_cancel():
+                    if error is None:
+                        waiter.set_result(result)
+                    else:
+                        waiter.set_exception(error)
+
+
+_PILLOW_QUEUE = _PillowQueue()
+
 
 def _with_layout(token: str | None, layout: str) -> TableImageToken | None:
     return TableImageToken(token, layout) if token else None
@@ -36,7 +118,7 @@ def _pillow_can_preserve_text(rows: list[list[str]]) -> bool:
     for row in rows:
         for value in row:
             if (any(marker in value for marker in lossy_markers)
-                    or '*' in value or '`' in value
+                    or '*' in value
                     or re.search(r'\s{2,}', value)):
                 return False
             for char in value:
@@ -44,7 +126,7 @@ def _pillow_can_preserve_text(rows: list[list[str]]) -> bool:
                 # sequences reliably, and substitutes emoji/status symbols.
                 if (char.isspace() and char != ' ') or unicodedata.category(char)[0] in ('C', 'M'):
                     return False
-                if unicodedata.category(char) in ('So', 'Sk'):
+                if char != '`' and unicodedata.category(char) in ('So', 'Sk'):
                     return False
                 if unicodedata.bidirectional(char) in ('R', 'AL', 'AN'):
                     return False
@@ -67,6 +149,14 @@ def _pillow_fonts_cover_text(rows: list[list[str]], fonts: tuple) -> bool:
     except (OSError, ValueError, UnicodeError, AttributeError):
         return False
     return True
+
+
+def _pillow_font_has_cyrillic(font) -> bool:
+    """True when the face has a real ``Щ`` glyph (a missing glyph has no mask)."""
+    try:
+        return font.getmask("Щ").getbbox() is not None
+    except (AttributeError, OSError):
+        return False
 
 
 class TableRendererMixin(MaxBaseMixin):
@@ -444,13 +534,68 @@ class TableRendererMixin(MaxBaseMixin):
 
         Engine and layout are included in the caller's key so different
         layouts and fallback images never reuse one another's cached PNG.
+        Pillow fallback is versioned independently (``v7``) from CDP (``v4``).
         """
         import hashlib
 
+        version = "v7" if engine == "pillow" or engine.startswith("pillow:") else "v4"
         digest = hashlib.md5(
-            f"{engine}:v4:{table_lines}".encode(), usedforsecurity=False
+            f"{engine}:{version}:{table_lines}".encode(), usedforsecurity=False
         ).hexdigest()[:12]
         return self._table_image_dir / f"table_{digest}.png"
+
+    @staticmethod
+    def _pillow_font_tuple(font_size: int, header_size: int):
+        """Pick (regular, bold, italic, mono) Pillow fonts that can draw Cyrillic.
+
+        Order: Linux DejaVu → macOS system fonts (Supplemental + Menlo) →
+        matplotlib-bundled DejaVu (lazy) → Windows Segoe UI/Consolas. A candidate
+        is accepted only if its regular face has a real ``Щ`` glyph, so a font
+        without Cyrillic is skipped instead of silently rendering boxes. Returns
+        ``(None, None, None, None)`` when nothing qualifies; the caller falls
+        back to Pillow's default font at the requested size.
+        """
+        from PIL import ImageFont
+
+        supp = "/System/Library/Fonts/Supplemental/"
+        candidates = [
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            (supp + "Arial.ttf", supp + "Arial Bold.ttf",
+             supp + "Arial Italic.ttf", "/System/Library/Fonts/Menlo.ttc"),
+            (supp + "Helvetica.ttf", supp + "Helvetica.ttc",
+             supp + "HelveticaOblique.ttf", "/System/Library/Fonts/Menlo.ttc"),
+            None,  # placeholder for the lazy matplotlib path
+            ("C:\\Windows\\Fonts\\segoeui.ttf",
+             "C:\\Windows\\Fonts\\segoeuib.ttf",
+             "C:\\Windows\\Fonts\\segoeuii.ttf",
+             "C:\\Windows\\Fonts\\consola.ttf"),
+        ]
+        for candidate in candidates:
+            try:
+                if candidate is None:
+                    import matplotlib as _mpl
+                    _mpl_dir = os.path.dirname(_mpl.__file__)
+                    candidate = (
+                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSans.ttf"),
+                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSans-Bold.ttf"),
+                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSerif.ttf"),
+                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSansMono.ttf"),
+                    )
+                font = ImageFont.truetype(candidate[0], font_size)
+                if not _pillow_font_has_cyrillic(font):
+                    continue  # no Cyrillic glyph in this face
+                return (
+                    font,
+                    ImageFont.truetype(candidate[1], header_size),
+                    ImageFont.truetype(candidate[2], font_size),
+                    ImageFont.truetype(candidate[3], max(10, font_size - 4)),
+                )
+            except (OSError, ImportError):
+                continue
+        return (None, None, None, None)
 
     async def _render_table_as_image(self, table_lines: list, *, layout: str | None = None) -> str | None:
         """Render a requested layout with isolated CDP; fall back to Pillow."""
@@ -493,14 +638,41 @@ class TableRendererMixin(MaxBaseMixin):
             return None
         logger.warning("MAX: falling back to Pillow table for %s layout", selected)
         out_path = self._table_cache_path(table_lines, f"pillow:{requested}:{selected}")
+        cache_valid = False
         if out_path.exists():
             try:
                 if out_path.stat().st_size > 20_000_000:
                     raise ValueError("PNG exceeds cache size limit")
                 _png_dimensions(out_path.read_bytes())
-                return _with_layout(await self._upload(str(out_path), "image"), "table")
+                cache_valid = True
             except (OSError, ValueError):
                 logger.warning("MAX: invalid Pillow table cache; rendering again")
+        if not cache_valid:
+            # Even a narrow final PNG can require every width trial. Do not
+            # plan it on the loop merely to decide whether to use the worker.
+            key = out_path.absolute()
+            if not await _PILLOW_QUEUE.render(
+                key, partial(self._render_pillow_cached, table_lines, key, (rows, ncols)),
+            ):
+                return None
+        return _with_layout(await self._upload(str(out_path), "image"), "table")
+
+    def _render_pillow_cached(self, table_lines: list, out_path: Path, parsed: tuple | None) -> bool:
+        try:
+            if out_path.exists():  # another request may have just published it
+                try:
+                    if out_path.stat().st_size <= 20_000_000:
+                        _png_dimensions(out_path.read_bytes())
+                        return True
+                except (OSError, ValueError):
+                    pass
+            rows, ncols = parsed if parsed is not None else self._parse_table_rows(table_lines)
+            return bool(rows and ncols and self._render_pillow_png(rows, ncols, out_path))
+        except Exception as exc:  # noqa: BLE001 — render/cache failure keeps the text fallback
+            logger.warning("MAX: Pillow PNG render failed (%s); falling back to text", exc)
+            return False
+
+    def _render_pillow_png(self, rows: list, ncols: int, out_path: Path) -> bool:
 
         def _prepare_cell(val: str) -> tuple:
             """Convert raw cell text to (display_text, color).
@@ -556,76 +728,36 @@ class TableRendererMixin(MaxBaseMixin):
 
         try:
             from PIL import Image, ImageDraw, ImageFont
-            from wcwidth import wcswidth
         except ImportError:
             logger.warning("MAX: Pillow not installed, cannot render table as image")
-            return None
+            return False
 
-        # ── Layout ────────────────────────────────────────────────────
-        CELL_PAD_X = 22
-        CELL_PAD_Y = 14
+        # MAX fits the PNG to the available chat width. At 360px this budget
+        # keeps 40px monospace at >=12px (the approved sample used 45px on
+        # 1440px, i.e. 11.25px). The delivered PNG is never resampled.
+        MAX_WIDTH = 1200
+        MAX_HEIGHT = 7680  # MAX image upload dimension limit
+        CELL_PAD_X = 18
+        CELL_PAD_Y = 20
         LINE_WIDTH = 2
-        FONT_SIZE = 18
-        HEADER_FONT_SIZE = 20
+        FONT_SIZE = 44
+        HEADER_FONT_SIZE = 46
 
-        # ── Font resolution: try multiple locations ──
-        # 1) Linux standard path (Debian/Ubuntu dejavu-fonts package)
-        # 2) matplotlib-bundled DejaVu (lazy — avoids ImportError if absent)
-        # 3) Windows system fonts (Segoe UI + Consolas, ship with Windows)
-        # 4) Pillow built-in default (no Cyrillic support)
-        _font_candidates = [
-            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-             "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
-            None,  # placeholder for lazy matplotlib path
-            ("C:\\Windows\\Fonts\\segoeui.ttf",
-             "C:\\Windows\\Fonts\\segoeuib.ttf",
-             "C:\\Windows\\Fonts\\segoeuii.ttf",
-             "C:\\Windows\\Fonts\\consola.ttf"),
-        ]
-        font = font_bold = font_italic = font_code = None
-        for candidate in _font_candidates:
-            try:
-                if candidate is None:
-                    # Lazy: only try matplotlib import now
-                    import matplotlib as _mpl
-                    _mpl_dir = os.path.dirname(_mpl.__file__)
-                    candidate = (
-                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSans.ttf"),
-                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSans-Bold.ttf"),
-                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSerif.ttf"),
-                        os.path.join(_mpl_dir, "mpl-data", "fonts", "ttf", "DejaVuSansMono.ttf"),
-                    )
-                font = ImageFont.truetype(candidate[0], FONT_SIZE)
-                font_bold = ImageFont.truetype(candidate[1], HEADER_FONT_SIZE)
-                font_italic = ImageFont.truetype(candidate[2], FONT_SIZE)
-                font_code = ImageFont.truetype(candidate[3], FONT_SIZE - 2)
-                break  # all four loaded successfully
-            except (OSError, ImportError):
-                continue
+        font, font_bold, font_italic, font_code = self._pillow_font_tuple(
+            FONT_SIZE, HEADER_FONT_SIZE,
+        )
         if font is None:
-            font = ImageFont.load_default()
-            font_bold = font
+            font = ImageFont.load_default(size=FONT_SIZE)
+            font_bold = ImageFont.load_default(size=HEADER_FONT_SIZE)
             font_italic = font
-            font_code = font
+            font_code = ImageFont.load_default(size=FONT_SIZE - 4)
 
         if not _pillow_fonts_cover_text(rows, (font, font_bold)):
             logger.warning("MAX: Pillow fonts cannot represent table content; retaining source text")
-            return None
+            return False
 
-        from PIL import ImageDraw as _ImageDraw
-        _tmp_img = Image.new("RGB", (1, 1))
-        _tmp_draw = _ImageDraw.Draw(_tmp_img)
-
+        measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         import re as _md_re
-
-        def _strip_md_plain(text: str) -> str:
-            """Strip markdown formatting, return plain text for measurement."""
-            t = _md_re.sub(r'\*\*(.+?)\*\*', r'\1', text)
-            t = _md_re.sub(r'\*(.+?)\*', r'\1', t)
-            t = _md_re.sub(r'`(.+?)`', r'\1', t)
-            return t
 
         def _parse_md_segments(text: str) -> list:
             """Parse inline markdown into [(text, style_key), ...].
@@ -647,281 +779,286 @@ class TableRendererMixin(MaxBaseMixin):
                     result.append((p, 'plain'))
             return result
 
-        def _seg_font(style_key: str):
-            """Return the font for a given style key."""
-            if style_key == 'bold':
-                return font_bold
-            elif style_key == 'italic':
-                return font_italic
-            elif style_key == 'code':
-                return font_code
-            return font
+        fonts = {"plain": font, "bold": font_bold, "italic": font_italic, "code": font_code}
 
-        def _seg_width(text: str, style_key: str) -> int:
-            """Measure pixel width of a styled segment."""
-            return int(_tmp_draw.textlength(text, font=_seg_font(style_key)))
+        def _tokens(text: str, header: bool) -> list:
+            return [
+                (word, fonts["bold" if header and style == "plain" else style])
+                for segment, style in _parse_md_segments(text)
+                for word in segment.split()
+            ]
 
-        def _tokenize_md(text: str) -> list:
-            """Split markdown text into [(word, style_key), ...] tokens."""
-            tokens = []
-            for seg_text, style_key in _parse_md_segments(text):
-                for i, w in enumerate(seg_text.split()):
-                    tokens.append((w, style_key))
-            return tokens
+        @lru_cache(maxsize=4096)
+        def _advance(text, face):
+            return measure.textlength(text, font=face)
 
-        def _break_word(word: str, sty: str, avail: int) -> list:
-            """Break a single word into character-level token lines when it overflows avail."""
-            lines = []
-            cur = []
-            cur_w = 0
-            for ch in word:
-                cw = _seg_width(ch, sty)
-                if cur_w + cw > avail and cur:
-                    lines.append(cur)
-                    cur = []
-                    cur_w = 0
-                cur.append((ch, sty))
-                cur_w += cw
-            if cur:
-                lines.append(cur)
-            return lines
+        _char_w: dict = {}
 
-        def _wrap_md_text(cell_text: str, max_px_width: int) -> list:
-            """Soft-wrap markdown text by tokens.
-            Returns list of token lists: [[(word, style), ...], ...]
-            """
-            tokens = _tokenize_md(cell_text)
-            if not tokens:
-                return [[('', 'plain')]]
-            avail = max(10, max_px_width - CELL_PAD_X * 2)
-            lines = []
-            cur = []
-            cur_w = 0
-            for word, sty in tokens:
-                ww = _seg_width(word, sty)
-                if not cur:
-                    if ww > avail:
-                        broken = _break_word(word, sty, avail)
-                        lines.extend(broken[:-1])
-                        cur = broken[-1]
-                        cur_w = sum(_seg_width(ch, sty) for ch, _ in broken[-1])
-                    else:
-                        cur = [(word, sty)]
-                        cur_w = ww
-                elif cur_w + _seg_width(' ', 'plain') + ww <= avail:
-                    cur.append((word, sty))
-                    cur_w += _seg_width(' ', 'plain') + ww
-                else:
-                    lines.append(cur)
-                    if ww > avail:
-                        broken = _break_word(word, sty, avail)
-                        lines.extend(broken[:-1])
-                        cur = broken[-1]
-                        cur_w = sum(_seg_width(ch, sty) for ch, _ in broken[-1])
-                    else:
-                        cur = [(word, sty)]
-                        cur_w = ww
-            if cur:
-                lines.append(cur)
-            return lines if lines else [[('', 'plain')]]
+        def _char_advance(char, face):
+            key = (id(face), char)
+            w = _char_w.get(key)
+            if w is None:
+                w = _advance(char, face)
+                _char_w[key] = w
+            return w
 
-        def _text_px_width(text: str, font: ImageFont.FreeTypeFont) -> int:
-            """Get pixel width of text using draw.textlength (Pillow 8+).
-            Falls back to wcswidth*0.6 only as last resort."""
-            try:
-                # Create a temporary draw to measure accurately
-                from PIL import ImageDraw
-                tmp_img = Image.new("RGB", (1, 1))
-                tmp_draw = ImageDraw.Draw(tmp_img)
-                return int(tmp_draw.textlength(text, font=font))
-            except Exception:  # noqa: BLE001 — measurement fallback chain
-                try:
-                    raw_width = wcswidth(text)
-                    return int(raw_width * 0.6)
-                except Exception:  # noqa: BLE001 — last-resort getbbox fallback
-                    bbox = font.getbbox(text)
-                    return bbox[2] - bbox[0]
-
-        def _get_line_height(this_font: ImageFont.FreeTypeFont) -> int:
-            """Get single line height in pixels for a font."""
-            try:
-                bbox = this_font.getbbox("Ag")
-                return bbox[3] - bbox[1]
-            except Exception:  # noqa: BLE001 — fallback line height for exotic fonts
-                return 18
-
-        line_h = _get_line_height(font)
-        line_h_bold = _get_line_height(font_bold)
-
-        # Measure each column width by its widest text in pixels.
-        # Header → font_bold, data → font (regular). Cap at 300px.
-        data_rows = cells_info[1:]
-        header = cells_info[0]
-
-        px_widths = []
-        for ci in range(ncols):
-            max_px = 0
-            for ri, row in enumerate(cells_info):
-                if ci < len(row):
-                    cell_text = row[ci][0]
-                    plain_text = _strip_md_plain(cell_text)
-                    this_font = font_bold if ri == 0 else font
-                    txt_w = int(_tmp_draw.textlength(plain_text, font=this_font))
-                    max_px = max(max_px, txt_w)
-            col_w = min(max_px + CELL_PAD_X * 2 + 5, 400)
-            px_widths.append(col_w)
-        # Cap total width at 1200px for mobile retina
-        total_w = sum(px_widths) + LINE_WIDTH * (ncols + 1)
-        if total_w > 1200:
-            logger.warning("MAX: Pillow table columns cannot fit; retaining source text")
-            return None
-
-        # Legacy word breaking inserts spaces between individual characters.
-        # Refuse that case rather than silently changing or clipping a value.
-        for ri, row in enumerate(cells_info):
-            this_font = font_bold if ri == 0 else font
-            for ci, (cell_text, _color) in enumerate(row):
-                available = max(10, px_widths[ci] - CELL_PAD_X * 2)
-                if any(_tmp_draw.textlength(word, font=this_font) > available for word in cell_text.split()):
-                    logger.warning("MAX: Pillow cannot wrap a long token safely; retaining source text")
-                    return None
-
-        # Calculate row heights with soft-wrap (multi-line support)
-        # Also wrap header — it can have long text too
-
-        # Pre-compute wrapped lines for header
-        hdr_wrapped = []
-        hdr_max_l = 1
-        for ci in range(ncols):
-            cell_text = header[ci][0] if ci < len(header) else ""
-            col_w = px_widths[ci] if ci < len(px_widths) else 100
-            wrapped = _wrap_md_text(cell_text, col_w)
-            hdr_wrapped.append(wrapped)
-            hdr_max_l = max(hdr_max_l, len(wrapped))
-
-        header_h = int(CELL_PAD_Y * 2 + line_h_bold * hdr_max_l)
-
-        # Pre-compute wrapped lines for each data row cell
-        wrapped_data = []  # list of lists of lists: [row_index][col_index] = [line_str, ...]
-        row_max_lines = []
-        for row in data_rows:
-            row_wrapped = []
-            max_l = 1
-            for ci in range(ncols):
-                cell_text = row[ci][0] if ci < len(row) else ""
-                # Use the column's pixel width for wrapping
-                col_w = px_widths[ci] if ci < len(px_widths) else 100
-                wrapped = _wrap_md_text(cell_text, col_w)
-                row_wrapped.append(wrapped)
-                max_l = max(max_l, len(wrapped))
-            wrapped_data.append(row_wrapped)
-            row_max_lines.append(max_l)
-
-        # Row heights: line count + padding
-        row_heights = [int(CELL_PAD_Y * 2 + line_h * ml) for ml in row_max_lines]
-
-        img_h = int(header_h + LINE_WIDTH + sum(row_heights) + LINE_WIDTH + 6)
-        if total_w > 16_384 or img_h > 16_384 or total_w * img_h > 40_000_000:
-            logger.warning("MAX: Pillow table exceeds image bounds; retaining text")
-            return None
-
-        # ── Draw ──────────────────────────────────────────────────────
-        img = Image.new("RGB", (total_w, img_h), "#ffffff")
-        draw = ImageDraw.Draw(img)
-
-        # Color palette
-        HDR_BG = "#1e293b"       # slate-800
-        HDR_TEXT = "#ffffff"
-        ROW_EVEN = "#ffffff"
-        ROW_ODD = "#f1f5f9"      # slate-100
-        BORDER = "#94a3b8"       # slate-400
-        SEP = "#e2e8f0"          # slate-200
-        TEXT_COLOR = "#0f172a"   # slate-900
-
-        y = 0
-
-        # --- Header row (multi-line markdown) ---
-        draw.rectangle([(0, y), (total_w, y + header_h)], fill=HDR_BG)
-        cx = LINE_WIDTH
-        for ci in range(ncols):
-            wrapped_token_lines = hdr_wrapped[ci]
-            nlines = len(wrapped_token_lines)
-            th = line_h_bold * nlines
-            ty = y + int((header_h - th) / 2)
-            for li, token_line in enumerate(wrapped_token_lines):
-                sx = cx + CELL_PAD_X
-                for idx, (word, sty) in enumerate(token_line):
-                    f = _seg_font(sty)
-                    draw.text((sx, ty + line_h_bold * li), word, font=f, fill=HDR_TEXT)
-                    if idx < len(token_line) - 1:
-                        sx += draw.textlength(word + ' ', font=f)
-                    else:
-                        sx += draw.textlength(word, font=f)
-            # Vertical divider
-            draw.line([(cx, y), (cx, y + header_h)], fill=BORDER, width=LINE_WIDTH)
-            cx += px_widths[ci] + LINE_WIDTH
-        # Right border
-        draw.line([(cx, y), (cx, y + header_h)], fill=BORDER, width=LINE_WIDTH)
-        y += header_h
-
-        # Header-bottom separator
-        draw.line([(0, y), (total_w, y)], fill=BORDER, width=LINE_WIDTH)
-
-        # --- Data rows (multi-line markdown) ---
-        for ri, row in enumerate(data_rows):
-            row_h = row_heights[ri]
-            bg = ROW_EVEN if ri % 2 == 0 else ROW_ODD
-            draw.rectangle([(0, y), (total_w, y + row_h)], fill=bg)
-            cx = LINE_WIDTH
-            for ci in range(ncols):
-                cell_text, cell_color = row[ci] if ci < len(row) else ("", None)
-                fill_color = cell_color or TEXT_COLOR
-                wrapped_token_lines = wrapped_data[ri][ci]
-                n_lines = len(wrapped_token_lines)
-                total_text_h = line_h * n_lines
-                text_y_offset = y + int((row_h - total_text_h) / 2)
-                for li, token_line in enumerate(wrapped_token_lines):
-                    sx = cx + CELL_PAD_X
-                    for idx, (word, sty) in enumerate(token_line):
-                        f = _seg_font(sty)
-                        draw.text((sx, text_y_offset + line_h * li), word, font=f, fill=fill_color)
-                        if idx < len(token_line) - 1:
-                            sx += draw.textlength(word + ' ', font=f)
+        def _wrap(tokens, width):
+            # Keep a little room before the horizontal padding for italic
+            # overhang and bearings. Use the actual draw advances for spaces.
+            avail = width - 2 * CELL_PAD_X - 4
+            lines, current = [], []
+            used = 0.0
+            for word, face in tokens:
+                ww = _advance(word, face)
+                if current and used + ww > avail:
+                    lines.append(current)
+                    current, used = [], 0.0
+                if ww > avail:
+                    # A wrapped piece is one draw token, so it gets no extra
+                    # letter-spacing and no synthetic spaces inside a path.
+                    # Advances are context-independent only for the monospace code
+                    # face without shaping (RAQM gives "a" + U+0301 one advance);
+                    # kerned proportional words are measured at every step, as
+                    # before: kerning can cancel across a word while moving where
+                    # a prefix fits.
+                    additive = face is font_code and abs(
+                        sum(_char_advance(c, face) for c in word) - ww
+                    ) <= 0.5
+                    part, est = "", 0.0
+                    for char in word:
+                        if additive:
+                            est += _char_advance(char, face)
+                            fits = est <= avail
                         else:
-                            sx += draw.textlength(word, font=f)
-                # Vertical divider
-                draw.line(
-                    [(cx, y), (cx, y + row_h)], fill=SEP, width=1,
-                )
-                cx += px_widths[ci] + LINE_WIDTH
-            # Right border
-            draw.line([(cx, y), (cx, y + row_h)], fill=BORDER, width=LINE_WIDTH)
-            if ri != len(data_rows) - 1:
-                draw.line(
-                    [(0, y + row_h), (total_w, y + row_h)], fill=SEP, width=1,
-                )
-            y += row_h
+                            fits = not part or _advance(part + char, face) <= avail
+                        if part and not fits:
+                            # Prefer a path separator when it is reasonably
+                            # close to the fit boundary; otherwise split the
+                            # long component without discarding any character.
+                            pivot = part.rfind("/") + 1 if face is font_code else 0
+                            cut = pivot if 2 * pivot >= len(part) else len(part)
+                            lines.append([(part[:cut], face)])
+                            if additive:
+                                est -= sum(_char_advance(c, face) for c in part[:cut])
+                            part = part[cut:]
+                        part += char
+                    word = part
+                current.append((word, face))
+                used += _advance(word + " ", face)
+            return lines + [current] if current else lines or [[]]
 
-        # Bottom border
-        draw.line([(0, y), (total_w, y)], fill=BORDER, width=LINE_WIDTH)
+        # Wide columns need roughly four ems before wrapping becomes excessive;
+        # naturally short columns only need their measured width. Pack columns
+        # in order, stacking panels only when their minimum widths don't fit.
+        pad = 2 * CELL_PAD_X + 4
+        floor = 4 * HEADER_FONT_SIZE + pad
+        token_rows = [
+            [_tokens(text, ri == 0) for text, _ in row]
+            for ri, row in enumerate(cells_info)
+        ]
+        preferred_widths = []
+        for ci in range(ncols):
+            widest = max(
+                sum(_advance(word + (" " if i < len(row[ci]) - 1 else ""), face)
+                    for i, (word, face) in enumerate(row[ci]))
+                for row in token_rows
+            )
+            preferred_widths.append(math.ceil(widest) + pad)
+        # A split header word reads as a typo ("Инструмен" + "т"), so a squeezed
+        # column keeps at least its longest header word, within reason.
+        header_cap = 8 * HEADER_FONT_SIZE + pad
+        header_min = [
+            min(
+                max(
+                    (
+                        math.ceil(_advance(word, face))
+                        for word, face in token_rows[0][ci]
+                    ),
+                    default=0,
+                )
+                + pad,
+                header_cap,
+            )
+            for ci in range(ncols)
+        ]
+        groups = []
+        start, min_width = 0, LINE_WIDTH
+        for ci, width in enumerate(preferred_widths):
+            col_min = min(width, floor) + LINE_WIDTH
+            if min_width + col_min > MAX_WIDTH:
+                groups.append((start, ci))
+                start, min_width = ci, LINE_WIDTH
+            min_width += col_min
+        groups.append((start, ncols))
 
-        # ── Save & upload (cache miss — file just rendered) ─────────
-        temporary = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            img.save(temporary, "PNG")
-            if temporary.stat().st_size > 20_000_000:
-                logger.warning("MAX: Pillow PNG exceeds size limit; retaining text")
-                return None
-            _png_dimensions(temporary.read_bytes())
-            os.replace(temporary, out_path)
-        except (OSError, ValueError):
-            logger.warning("MAX: Pillow table could not be saved; retaining text", exc_info=True)
+        line_h = max(
+            face.getbbox("Ag")[3] - face.getbbox("Ag")[1] for face in fonts.values()
+        ) + 4
+        panel_gap = CELL_PAD_Y
+
+        # Wrapping is the hot path (one textlength per character of a long code
+        # span); every trial of a plan re-asks the same cells at the same widths.
+        _wrap_cache: dict[tuple[int, int, int], list] = {}
+
+        def _lines(ci: int, ri: int, width: int) -> list:
+            key = (ci, ri, width)
+            cached = _wrap_cache.get(key)
+            if cached is None:
+                cached = _wrap(token_rows[ri][ci], width)
+                _wrap_cache[key] = cached
+            return cached
+
+        def _plan(panel_groups, *, max_width=MAX_WIDTH, squeeze=True, line_limit=None):
+            panels = []
+            for start, stop in panel_groups:
+                budget = max_width - LINE_WIDTH * (stop - start + 1)
+                if budget <= 0:
+                    return None
+                preferred = [min(width, budget) for width in preferred_widths[start:stop]]
+                widths = preferred
+                if sum(preferred) > budget:
+                    # Do not shrink naturally short columns. Divide the available
+                    # space among the others in proportion to their unmet demand.
+                    floors = [min(width, floor) for width in preferred]
+                    if sum(floors) > budget:
+                        return None
+                    if squeeze:
+                        # Never below a column's header word, while that fits.
+                        raised = [
+                            min(max(lo, header_min[start + ci]), hi)
+                            for ci, (lo, hi) in enumerate(zip(floors, preferred))
+                        ]
+                        if sum(raised) < budget:
+                            floors = raised
+                    slack = budget - sum(floors)
+                    demand = sum(preferred) - sum(floors)
+                    widths = [lo + (hi - lo) * slack // demand for lo, hi in zip(floors, preferred)]
+
+                    def _panel_lines(ws, first) -> int:
+                        return sum(
+                            max(len(_lines(first + ci, ri, w)) for ci, w in enumerate(ws))
+                            for ri in range(len(token_rows))
+                        )
+
+                    # A share that does not lower the panel is handed on: try each
+                    # column at its floor and keep that whenever the panel does not
+                    # grow. The header floor still keeps the column's word whole.
+                    if squeeze:
+                        score = _panel_lines(widths, start)
+                        for ci in range(len(widths)):
+                            if widths[ci] <= floors[ci]:
+                                continue
+                            freed = widths[ci] - floors[ci]
+                            others = [
+                                j for j in range(len(widths)) if j != ci and widths[j] > floors[j]
+                            ]
+                            cand = list(widths)
+                            cand[ci] = floors[ci]
+                            if others:
+                                o_demand = sum(preferred[j] - floors[j] for j in others)
+                                for j in others:
+                                    cand[j] = min(
+                                        preferred[j],
+                                        widths[j] + freed * (preferred[j] - floors[j]) // o_demand,
+                                    )
+                            cand_score = _panel_lines(cand, start)
+                            if cand_score <= score:
+                                widths, score = cand, cand_score
+                if max_width > MAX_WIDTH:
+                    # Reclaim can leave a few pixels unused after integer
+                    # division. Fill them without exceeding preferred widths.
+                    remaining = budget - sum(widths)
+                    for ci, hi in enumerate(preferred):
+                        extra = min(remaining, hi - widths[ci])
+                        widths[ci] += extra
+                        remaining -= extra
+                        if not remaining:
+                            break
+                wrapped = [
+                    [_lines(start + ci, ri, width) for ci, width in enumerate(widths)]
+                    for ri in range(len(token_rows))
+                ]
+                row_lines = [max(map(len, row)) for row in wrapped]
+                if line_limit is not None and sum(row_lines) > line_limit:
+                    return None
+                heights = [2 * CELL_PAD_Y + line_h * count for count in row_lines]
+                panel_width = sum(widths) + LINE_WIDTH * (len(widths) + 1)
+                if panel_width > max_width:
+                    return None
+                panels.append((start, panel_width, widths, wrapped, heights))
+
+            canvas_height = (
+                sum(sum(panel[4]) + LINE_WIDTH for panel in panels) + panel_gap * (len(panels) - 1)
+            )
+            if canvas_height <= MAX_HEIGHT:
+                return panels, canvas_height
             return None
-        finally:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                logger.debug("MAX: failed to remove temporary Pillow image", exc_info=True)
 
-        token = await self._upload(str(out_path), "image")
-        return _with_layout(token, "table")
+        # Prefer the chat-preview width, but widen a single panel before
+        # accepting excessive wrapping or falling back to the 1200px layouts.
+        for max_width in (MAX_WIDTH, 2400, 3600):
+            plan = _plan([(0, ncols)], max_width=max_width, line_limit=4 * len(token_rows))
+            if plan is not None:
+                break
+        else:
+            plan = _plan(groups) or _plan(groups, squeeze=False)
+        if plan is None:
+            # Fixed groups can keep long columns together, sharing wrapped row
+            # height instead of paying for those rows in separate panels.
+            per_panel = (MAX_WIDTH - LINE_WIDTH) // (floor + LINE_WIDTH)
+            fixed_groups = [(i, min(i + per_panel, ncols)) for i in range(0, ncols, per_panel)]
+            if fixed_groups != groups:
+                plan = _plan(fixed_groups) or _plan(fixed_groups, squeeze=False)
+            if plan is None:
+                return False  # send() uses the existing text table fallback
+
+        panels, canvas_height = plan
+        canvas_width = max(panel[1] for panel in panels)
+
+        def _draw_png(output, **options):
+            img = Image.new("RGB", (canvas_width, canvas_height), "#ffffff")
+            draw = ImageDraw.Draw(img)
+            BORDER = "#94a3b8"
+            SEP = "#e2e8f0"
+            y = 0
+            for start, panel_width, widths, wrapped, heights in panels:
+                for ri, (row, height) in enumerate(zip(wrapped, heights)):
+                    header = ri == 0
+                    bg = "#1e293b" if header else ("#ffffff" if ri % 2 else "#f1f5f9")
+                    draw.rectangle([(0, y), (panel_width - 1, y + height)], fill=bg)
+                    cx = LINE_WIDTH
+                    for ci, (lines, width) in enumerate(zip(row, widths)):
+                        cell_color = cells_info[ri][start + ci][1]
+                        fill = "#ffffff" if header else cell_color or "#0f172a"
+                        ty = y + (height - len(lines) * line_h) // 2
+                        for li, tokens in enumerate(lines):
+                            x = cx + CELL_PAD_X
+                            for word, face in tokens:
+                                draw.text((x, ty + li * line_h), word, font=face, fill=fill)
+                                x += _advance(word + " ", face)
+                        draw.line([(cx, y), (cx, y + height)], fill=BORDER if header else SEP,
+                                  width=LINE_WIDTH if header else 1)
+                        cx += width + LINE_WIDTH
+                    draw.line([(cx - 1, y), (cx - 1, y + height)], fill=BORDER, width=LINE_WIDTH)
+                    # Draw this row's top separator after its background so it
+                    # doesn't paint over the header/body or body/body separator.
+                    if not header:
+                        draw.line([(0, y), (panel_width - 1, y)], fill=BORDER if ri == 1 else SEP)
+                    y += height
+                draw.line([(0, y), (panel_width - 1, y)], fill=BORDER, width=LINE_WIDTH)
+                y += LINE_WIDTH + panel_gap
+            img.save(output, "PNG", **options)
+
+        # Write beside the destination, close, then atomically publish. Do
+        # not buffer a second copy of the encoded PNG in memory.
+        temp_path = None
+        try:
+            with NamedTemporaryFile(dir=out_path.parent, suffix=".tmp", delete=False) as png:
+                temp_path = Path(png.name)
+                options = {"compress_level": 1} if canvas_width > MAX_WIDTH else {}
+                _draw_png(png, **options)  # keep ordinary PNGs byte-identical
+            temp_path.replace(out_path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+        return True
