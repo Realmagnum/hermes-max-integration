@@ -228,6 +228,16 @@ async function fetchAllSessionRows() {
   }
 }
 
+async function fetchPluginStatus() {
+  if (!host.request) return null
+  try {
+    const res = await host.request(`plugin.${PLUGIN_ID}.status`, {})
+    return res && typeof res === 'object' ? res : null
+  } catch {
+    return null
+  }
+}
+
 function MaxSessionsView() {
   const t = usePluginI18n(PLUGIN_ID)
   const { locale } = useI18n()
@@ -236,6 +246,7 @@ function MaxSessionsView() {
   const [loading, setLoading] = useState(false)
   const [sessions, setSessions] = useState([])
   const [error, setError] = useState(null)
+  const [pluginStatus, setPluginStatus] = useState(null)
 
   const fetchSessions = async () => {
     setLoading(true)
@@ -254,6 +265,9 @@ function MaxSessionsView() {
 
   useEffect(() => {
     fetchSessions()
+    fetchPluginStatus().then(status => {
+      if (status) setPluginStatus(status)
+    })
     const unsub = host.onEvent ? host.onEvent('sessions.updated', () => fetchSessions()) : null
     return () => {
       if (typeof unsub === 'function') unsub()
@@ -320,6 +334,11 @@ function MaxSessionsView() {
                         className: 'font-mono text-xs px-2 py-0.5 rounded-full',
                         children: String(sessions.length)
                       }),
+                      pluginStatus?.transport ? jsx(Badge, {
+                        variant: 'outline',
+                        className: 'font-mono text-xs px-2 py-0.5 text-muted-foreground border-border/80',
+                        children: String(pluginStatus.transport)
+                      }) : null,
                       totalTokensAll > 0 ? jsx(Badge, {
                         variant: 'outline',
                         className: 'font-mono text-xs px-2 py-0.5 text-muted-foreground border-border/80',

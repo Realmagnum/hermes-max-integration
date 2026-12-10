@@ -4341,11 +4341,36 @@ def interactive_setup() -> None:
     print_info("Restart the gateway: hermes gateway restart")
 
 
+def _plugin_status_rpc(
+    params: Any = None, *, session_id: str | None = None, **_kwargs: Any,
+) -> dict[str, Any]:
+    """Read-only JSON-RPC status summary for Hermes Desktop v1.0.0+.
+
+    Never returns tokens, webhook secrets, or user PII.
+    """
+    from .credential_support import get_max_secret
+
+    webhook_url = get_max_secret("MAX_WEBHOOK_URL")
+    table_layout = (get_max_secret("MAX_TABLE_LAYOUT") or "auto").lower()
+    if table_layout not in {"auto", "table", "cards"}:
+        table_layout = "auto"
+    return {
+        "platform": "max",
+        "transport": "webhook" if webhook_url else "polling",
+        "token_configured": bool(get_max_secret("MAX_BOT_TOKEN")),
+        "table_as_image": _coerce_bool(get_max_secret("MAX_TABLE_AS_IMAGE"), False),
+        "table_layout": table_layout,
+        "voice_after_text": _coerce_bool(get_max_secret("MAX_VOICE_AFTER_TEXT"), False),
+    }
+
+
 def register(ctx) -> None:
     """Plugin entry point — called by the Hermes plugin system."""
     from .host_bridge import registration_options, setup_cli
     if hasattr(ctx, "register_cli_command"):
         ctx.register_cli_command(name="max", help="MAX explicit host operations", setup_fn=setup_cli)
+    if hasattr(ctx, "register_rpc"):
+        ctx.register_rpc("status", _plugin_status_rpc)
     skill_path = Path(__file__).parent / "skills" / "max-gateway" / "SKILL.md"
 
     ctx.register_platform(

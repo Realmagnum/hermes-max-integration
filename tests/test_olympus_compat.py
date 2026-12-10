@@ -53,6 +53,68 @@ async def test_register_bot_commands_includes_mute_within_max_limit(make_adapter
     assert len(names) <= 32
 
 
+def test_register_exposes_status_rpc_on_v1_and_skips_on_minimum_core(monkeypatch):
+    registered_rpc: dict[str, object] = {}
+
+    class _CtxV1:
+        def register_platform(self, **_kwargs):
+            return None
+
+        def register_tool(self, **_kwargs):
+            return None
+
+        def register_hook(self, *_args, **_kwargs):
+            return None
+
+        def register_skill(self, *_args, **_kwargs):
+            return None
+
+        def register_cli_command(self, **_kwargs):
+            return None
+
+        def register_rpc(self, name, handler):
+            registered_rpc[name] = handler
+
+    adapter.register(_CtxV1())
+    assert "status" in registered_rpc
+
+    monkeypatch.setenv("MAX_BOT_TOKEN", "super-secret-token-value")
+    monkeypatch.setenv("MAX_WEBHOOK_SECRET", "super-secret-webhook")
+    monkeypatch.setenv("MAX_WEBHOOK_URL", "https://example.invalid/max/webhook")
+    monkeypatch.setenv("MAX_TABLE_AS_IMAGE", "true")
+    monkeypatch.setenv("MAX_TABLE_LAYOUT", "cards")
+    monkeypatch.setenv("MAX_VOICE_AFTER_TEXT", "true")
+
+    payload = registered_rpc["status"]({}, session_id="s-1")
+    assert payload == {
+        "platform": "max",
+        "transport": "webhook",
+        "token_configured": True,
+        "table_as_image": True,
+        "table_layout": "cards",
+        "voice_after_text": True,
+    }
+    serialized = str(payload)
+    assert "super-secret-token-value" not in serialized
+    assert "super-secret-webhook" not in serialized
+
+    class _CtxMinCore:
+        def register_platform(self, **_kwargs):
+            return None
+
+        def register_tool(self, **_kwargs):
+            return None
+
+        def register_hook(self, *_args, **_kwargs):
+            return None
+
+        def register_skill(self, *_args, **_kwargs):
+            return None
+
+    # Must not raise when register_rpc / register_cli_command are absent.
+    adapter.register(_CtxMinCore())
+
+
 @pytest.mark.asyncio
 async def test_hot_reload_disconnect_cancels_pending_voice_tasks(make_adapter):
     inst = make_adapter()
