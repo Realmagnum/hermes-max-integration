@@ -98,3 +98,51 @@ optional_env:
   - name: MAX_EDIT_THROTTLE
     description: "Minimum seconds between streaming edits of the same message (default: 0.2). Applies per chat/message; content queued inside the window is flushed automatically."
     prompt: "Streaming edit throttle in seconds (e.g. 0.2)"
+
+# Typed settings schema for `hermes plugins config max-platform` (Hermes v1.0.0+).
+config_schema:
+  table_as_image:
+    type: bool
+    default: false
+    required: false
+    description: "Render Markdown tables as PNG images (CDP Chromium with Pillow fallback)"
+  table_layout:
+    type: str
+    default: "auto"
+    required: false
+    description: "Table image layout mode: auto, table, or cards"
+  voice_after_text:
+    type: bool
+    default: false
+    required: false
+    description: "Deliver reply text immediately and synthesize/upload auto-voice in the background"
+  voice_failure_notice:
+    type: bool
+    default: false
+    required: false
+    description: "Send a short plain chat notice when background voice synthesis or upload fails"
+  group_policy:
+    type: str
+    default: "allowlist"
+    required: false
+    description: "Group chat access policy: allowlist, closed, or open"
+  cross_session:
+    type: bool
+    default: false
+    required: false
+    description: "Enable owner-only session picker with buttons"
+  sessions_limit:
+    type: int
+    default: 10
+    required: false
+    description: "Number of sessions shown per page (1-20)"
+  sessions_default_all:
+    type: bool
+    default: false
+    required: false
+    description: "Show sessions from all platforms by default on /sessions"
+  edit_throttle:
+    type: float
+    default: 0.2
+    required: false
+    description: "Minimum seconds between streaming message edits per chat"
