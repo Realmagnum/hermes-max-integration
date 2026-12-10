@@ -1158,6 +1158,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             {"name": "agents", "description": "Активные агенты и задачи (alias: /tasks)"},
             {"name": "queue", "description": "Очередь промптов (alias: /q)"},
             {"name": "topic", "description": "Темы в Telegram DM (off|help|session-id)"},
+            {"name": "mute", "description": "Заглушить / включить ответы бота в этом чате"},
         ]
         try:
             resp = await self._http_client.patch(

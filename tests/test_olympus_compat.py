@@ -37,3 +37,44 @@ def test_plugin_yaml_config_schema_valid_for_hermes_plugins_config():
         assert isinstance(spec.get("required"), bool), key
         assert spec.get("description"), key
 
+
+@pytest.mark.asyncio
+async def test_register_bot_commands_includes_mute_within_max_limit(make_adapter):
+    inst = make_adapter()
+    resp = MagicMock(status_code=200)
+    inst._http_client = AsyncMock()
+    inst._http_client.patch = AsyncMock(return_value=resp)
+
+    await inst._set_bot_commands()
+
+    sent = inst._http_client.patch.call_args.kwargs["json"]["commands"]
+    names = [cmd["name"] for cmd in sent]
+    assert "mute" in names
+    assert len(names) <= 32
+
+
+@pytest.mark.asyncio
+async def test_hot_reload_disconnect_cancels_pending_voice_tasks(make_adapter):
+    inst = make_adapter()
+    inst._running = True
+    inst._shutdown_transport = AsyncMock()
+    inst._mark_disconnected = MagicMock()
+
+    started = asyncio.Event()
+
+    async def _slow_voice():
+        started.set()
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(_slow_voice())
+    inst._voice_after_text_tasks.add(task)
+    task.add_done_callback(inst._voice_after_text_tasks.discard)
+    await started.wait()
+
+    await inst.disconnect()
+
+    assert task.cancelled()
+    assert not inst._voice_after_text_tasks
+    assert inst._running is False
+    inst._shutdown_transport.assert_awaited_once()
+    inst._mark_disconnected.assert_called_once()
