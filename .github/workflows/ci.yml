@@ -10,19 +10,11 @@ on:
 # The later baseline/current source fixtures use Python 3.14 and report
 # package version 0.0.0. No dependency overrides are permitted.
 #
-# Current is the Core commit that removed the private clarify text-response
-# helpers (NousResearch/hermes-agent#156130, shipped in v0.23.2). It is the
-# first upstream revision where the plugin's suite must run without them.
-# Advancing past it pulls in storage-API changes the plugin has not adopted and
-# stays a separate decision.
-#
-# That Core revision also pins Pillow==13.0.0 and browser-harness==0.1.13
-# (pillow==12.3.0) for Python >=3.14; pip cannot resolve the pair, while Core's
-# own [tool.uv] override and uv.lock can. The current job therefore installs
-# Core through its frozen uv lock instead of pip. This is Core's declared
-# resolution, not a plugin override.
+# Current is Hermes Agent v1.0.0 ("The Olympus Release", 2026-12-08).
+# That Core revision is installed through its frozen uv lock instead of pip
+# so Core's declared dependency resolution is exercised without plugin overrides.
 env:
-  CURRENT_CORE_SHA: c4635985a0e515ea5c8895ce519a8032688ae5ff
+  CURRENT_CORE_SHA: 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
 
 jobs:
   upload-portability:
@@ -61,7 +53,7 @@ jobs:
             installer: pip
           - label: current
             job-name: test-current-core
-            sha: c4635985a0e515ea5c8895ce519a8032688ae5ff
+            sha: 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
             python: "3.14"
             installer: uv
     name: ${{ matrix.core.job-name }} (Python ${{ matrix.core.python }})

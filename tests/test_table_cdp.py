@@ -50,6 +50,7 @@ def test_core_resolver_failure_does_not_silently_use_another_browser(monkeypatch
     monkeypatch.setitem(sys.modules, "hermes_cli.browser_runtime", runtime)
     browser = tmp_path / "chromium"
     browser.write_text("stub")
+    browser.chmod(0o755)
     monkeypatch.setenv("AGENT_BROWSER_EXECUTABLE_PATH", str(browser))
     monkeypatch.setattr(table_cdp.shutil, "which", lambda _: str(browser))
     assert table_cdp._resolve_browser() is None
@@ -62,6 +63,7 @@ def test_minimum_core_uses_legacy_browser_override(monkeypatch, tmp_path):
     monkeypatch.delitem(sys.modules, "hermes_cli.browser_runtime", raising=False)
     browser = tmp_path / "chromium"
     browser.write_text("stub")
+    browser.chmod(0o755)
     monkeypatch.setenv("AGENT_BROWSER_EXECUTABLE_PATH", str(browser))
     assert table_cdp._resolve_browser() == str(browser.resolve())
     monkeypatch.setenv("AGENT_BROWSER_EXECUTABLE_PATH", "https://example.invalid/chrome")
