@@ -14,6 +14,10 @@ Key documents: `docs/architecture.md` (components/data flow), `docs/setup.md` (c
 
 When helping install or troubleshoot this plugin, inspect the current checkout and read `docs/setup.md`, `docs/security.md`, and `docs/troubleshooting.md` first. Confirm MAX API behavior against current official documentation before relying on external claims. Never print or embed `MAX_BOT_TOKEN` or `MAX_WEBHOOK_SECRET` in chat, logs, shell arguments, or examples.
 
+## Backlog reviews
+
+A backlog review includes an inventory and review of `docs/specs/` and reconciliation with `BACKLOG.md` / `BACKLOG_RU.md`. Compare open contracts, implementation, acceptance, evidence and blockers against current code, tests and relevant external state; distinguish historical baselines from current status. Update both backlog and affected EN/RU specs together, preserving stable IDs and dated history. Record completed evidence and residual acceptance explicitly; do not mark unperformed checks as passed. Report scope and any unverified items.
+
 ## Operating modes
 
 The adapter supports polling and webhook delivery. Before changing modes, inspect current subscription state: startup behavior may remove existing webhook subscriptions when polling is selected. Webhook setup requires the configured public endpoint and secret; verify exact validation and startup behavior in the current `mixins/webhook.py` and `adapter.py`, rather than relying on line numbers or historical notes.

@@ -4,7 +4,7 @@
 
 Минимальный поддерживаемый Core: **>=0.21.4**. Минимальный поддерживаемый Python: **>=3.12** (проверено на Python 3.12 с minimum Core 0.21.4 и Python 3.14 с current Core; Python 3.11 не поддерживается). Точный релизный fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` использует Python 3.12: этот релиз требует Python >=3.11,<3.14. Более поздние baseline/current исходники используют Python 3.14. Изолированный кандидат с минимальным Core прошёл свою полную тестовую suite и проверку совместимости зависимостей 2026-10-13; датированные результаты и ограничения сохранены в [evidence приёмки каталога](specs/20261013-catalog-review-137501_RU.md).
 
-Версия плагина определяется в `plugin.yaml`. Команда `python scripts/check-doc-claims.py` проверяет, что pytest обнаруживает **1489 тестов**. Результаты предыдущих проверок зафиксированы отдельно.
+Версия плагина определяется в `plugin.yaml`. Текущая suite собирает **1621 тестов**; `python scripts/check-doc-claims.py` проверяет это число. Collection не означает прохождение тестов и не обновляет историческое evidence кандидатов.
 
 Ответы агента MAX только с MEDIA markers получают первое имя файла через публичный output hook Core до доставки. Прямая отправка вложений также использует имя файла либо `File`, если имя недоступно; авторские подписи сохраняются. См. [контракты подписей](specs/20261013-media-caption_RU.md). Прямой `hermes send` и пути cron без этого hook по-прежнему требуют текста, например `report.pdf MEDIA:/path/report.pdf`.
 
@@ -41,8 +41,8 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_ALLOW_ALL_USERS` | ❌ | `false` | Разрешить всех пользователей |
 | `MAX_GROUP_ALLOWED_USERS` | ❌ | — | Пользователи, которым разрешён доступ в группы |
 | `MAX_GROUP_ALLOWED_CHATS` | ❌ | — | Группы, в которых боту разрешено работать |
-| `MAX_TABLE_AS_IMAGE` | ❌ | `false` | Рендерить таблицы в PNG (Playwright, запасной вариант Pillow) |
-| `MAX_AUTO_INSTALL_PLAYWRIGHT` | ❌ | `false` | Автоматически установить Playwright и Chromium при первом рендере |
+| `MAX_TABLE_AS_IMAGE` | ❌ | `false` | Рендерить таблицы в PNG (локальный Chromium через CDP, запасной вариант Pillow) |
+| `MAX_TABLE_LAYOUT` | ❌ | `auto` | Режим `auto`, `table` или `cards`; перекрывает `platforms.max.table_layout` |
 | `MAX_HOME_CHANNEL` | ❌ | — | Канал по умолчанию для cron/send_message |
 | `MAX_HOME_CHANNEL_NAME` | ❌ | — | Имя канала по умолчанию |
 | `MAX_CROSS_SESSION` | ❌ | `false` | Список сессий с кнопками для владельца, включая режим только MAX; выключено — команды Core |
@@ -103,6 +103,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `sessions_default_all` | `MAX_SESSIONS_DEFAULT_ALL` | Все платформы по умолчанию, default false |
 | `home_channel` | `MAX_HOME_CHANNEL` | Получатель cron/send_message |
 | `table_as_image` | `MAX_TABLE_AS_IMAGE` | Рендерить Markdown-таблицы в PNG |
+| `table_layout` | `MAX_TABLE_LAYOUT` | Режим `auto`, `table` или `cards` (по умолчанию `auto`) |
 | `edit_throttle` | `MAX_EDIT_THROTTLE` | Минимальный интервал streaming-правок |
 | `media_ready_attempts` | `MAX_MEDIA_READY_ATTEMPTS` | Число попыток при неготовом вложении (по умолчанию 8, максимум 12) |
 | `media_ready_timeout` | `MAX_MEDIA_READY_TIMEOUT` | Общий бюджет ожидания вложения в секундах (по умолчанию 90, максимум 300) |

@@ -12,7 +12,7 @@
 - `mixins/media_upload.py` и `mixins/standalone.py` — MAX CDN uploads и standalone media delivery.
 - `mixins/buttons.py` и `mixins/callback_auth.py` — интерактивные сообщения, callback ack и авторизация инициатора.
 - `mixins/sessions.py` — необязательные кросс-платформенные `/sessions` и `/resume`.
-- `mixins/table_renderer.py` — Markdown-таблицы в PNG: Playwright/Chromium и Pillow fallback.
+- `mixins/table_renderer.py` — Markdown-таблицы в PNG через локально установленный Chromium по CDP (Python-зависимость `websockets`); Pillow служит fallback для табличного режима.
 - `desktop/plugin.js`, `locales/` — дополнительный Hermes Desktop sidebar и локализация.
 
 Сверяйте актуальные классы и импорты с исходниками: эта карта не заменяет код.
@@ -35,7 +35,9 @@ Core вызывает platform methods. Адаптер форматирует и
 - При переходе на polling startup удаляет найденные webhook subscriptions; проверяйте их до переключения, особенно если создавали вручную.
 - Доступ к сессиям других платформ расширяет область авторизации и должен оставаться opt-in и owner-scoped.
 - Импорты модулей плагина должны сохранять package context; проверяйте загрузку через plugin loader, не только из CWD репозитория.
-- Рендерер таблиц должен иметь fallback без Chromium; зависимости устанавливаются в Python-окружение процесса Hermes.
+- Рендерер использует локально установленный Chromium и должен сохранять Pillow fallback для табличного режима; Python-зависимости устанавливаются в окружение Hermes.
+- CDP-рендеринг использует изолированную локальную браузерную сессию; sandbox Chromium должен оставаться включённым, а debug endpoint не следует открывать за пределы loopback.
+- `MAX_TABLE_LAYOUT` / `platforms.max.table_layout` задаёт `auto`, `table` или `cards`; переменная окружения приоритетнее YAML, недопустимое значение переключается на `auto` с диагностикой.
 
 ## Где искать детали
 

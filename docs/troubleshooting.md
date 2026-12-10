@@ -155,32 +155,20 @@ used: the plugin only downloads and caches audio, while STT settings live in the
 - `MAX_TABLE_AS_IMAGE=true` set
 - Tables arrive as text
 
-**Cause:** Playwright/Chromium missing (primary HTML→PNG renderer) and/or Pillow
-missing (fallback). Both must be installed into the Hermes gateway Python (venv).
+**Cause:** The local Chromium executable is unavailable, `websockets` is missing
+from the Hermes Python environment, or Pillow is unavailable for fallback.
 
-**Solution:**
-```bash
-# Plugin directory (active Hermes profile) and the interpreter of its venv:
-cd "${HERMES_HOME:-$HOME/.hermes}/plugins/max-platform"
-HERMES_PY="$(head -1 "$(command -v hermes)" | sed 's|^#!||')"
+**Solution:** Install Chromium locally on the Hermes host; install the plugin's
+declared Python dependencies through the supported Hermes plugin workflow. Do
+not expect runtime browser downloads. Confirm `MAX_TABLE_AS_IMAGE=true`, then
+restart the gateway after changing dependencies.
 
-# Diagnostics: what is missing?
-"$HERMES_PY" scripts/setup-playwright.py --check-only
-
-# Install what's missing (idempotent):
-"$HERMES_PY" scripts/setup-playwright.py
-# or manually (a range, not an exact pin: core pins playwright itself):
-"$HERMES_PY" -m pip install 'playwright>=1.62,<2'
-"$HERMES_PY" -m playwright install chromium
-
-# Fallback renderer without a browser:
-"$HERMES_PY" -m pip install Pillow
-
-hermes gateway restart
-```
-
-**Alternative:** `MAX_AUTO_INSTALL_PLAYWRIGHT=true` — the plugin installs the
-package and Chromium itself on the first table render (needs network access).
+`MAX_TABLE_LAYOUT` accepts `auto`, `table`, and `cards`; default is `auto`. The
+environment variable overrides `platforms.max.table_layout` in YAML. Invalid
+values produce a diagnostic and use `auto`. Pillow fallback supports table
+layout; when explicit `cards` rendering fails, the original table is sent as
+text and the failure is logged. Check the gateway log for the selected layout
+and renderer failure reason.
 
 ### 5. Reasoning not displayed
 

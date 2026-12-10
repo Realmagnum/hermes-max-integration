@@ -27,9 +27,12 @@ import logging
 import mimetypes
 import os
 import random
+import re
 import shutil
 import socket
+import tempfile
 import time
+import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -58,6 +61,59 @@ from .mixins.media_diagnostics import (
     trace_remote_image,
 )
 from .mixins.media_readiness import readiness_settings
+
+# A model may invent an unsupported mode or put the control comment on the
+# same line as user-visible text. Such metadata must never leak to the chat.
+_TABLE_CONTROL_COMMENT = re.compile(r"<!--\s*max-table\s*:[^<>\r\n]*?-->", re.IGNORECASE)
+_TABLE_CONTROL_PREFIX = re.compile(
+    r"^\s*<!--\s*max-table\s*:\s*(table|cards)\s*-->\s*(?=\|)", re.IGNORECASE,
+)
+
+
+def _strip_table_controls_in_line(line: str) -> str:
+    """Remove controls outside matched inline-code spans, preserving literal data."""
+    parts = []
+    pos = 0
+    while True:
+        opening = re.search(r"`+", line[pos:])
+        if not opening:
+            parts.append(_TABLE_CONTROL_COMMENT.sub("", line[pos:]))
+            break
+        start = pos + opening.start()
+        end = pos + opening.end()
+        delimiter = opening.group()
+        closing = re.search(r"(?<!`)" + re.escape(delimiter) + r"(?!`)", line[end:])
+        if not closing:
+            parts.append(_TABLE_CONTROL_COMMENT.sub("", line[pos:]))
+            break
+        close_end = end + closing.end()
+        parts.append(_TABLE_CONTROL_COMMENT.sub("", line[pos:start]))
+        parts.append(line[start:close_end])
+        pos = close_end
+    return "".join(parts)
+
+
+def _strip_table_controls_for_edit(content: str) -> str:
+    """Remove complete internal comments, keeping fenced examples literal."""
+    output = []
+    fence_char = None
+    fence_length = 0
+    for line in content.split("\n"):
+        fence = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence_char is not None:
+            if (fence and fence.group(1)[0] == fence_char
+                    and len(fence.group(1)) >= fence_length
+                    and not fence.group(2).strip()):
+                fence_char = None
+            output.append(line)
+            continue
+        if fence and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
+            fence_char = fence.group(1)[0]
+            fence_length = len(fence.group(1))
+            output.append(line)
+            continue
+        output.append(_strip_table_controls_in_line(line))
+    return "\n".join(output)
 
 try:
     from gateway.platforms import base as _core_base
@@ -131,6 +187,30 @@ logger = logging.getLogger(__name__)
 
 MAX_API_BASE = "https://platform-api2.max.ru"
 MAX_MESSAGE_LENGTH = 4000
+MAX_CARD_COPY_INLINE_CHARS = 32_000
+
+
+def _card_copy_needs_file(text: str) -> bool:
+    """Avoid sending huge copies or splitting compound Unicode characters."""
+    if len(text) > MAX_CARD_COPY_INLINE_CHARS:
+        return True
+    if len(text) <= OUTBOUND_CHUNK_LIMIT:
+        return False
+    return any(
+        unicodedata.combining(char)
+        or char in ('\u200d', '\ufe0e', '\ufe0f')
+        or 0x1F3FB <= ord(char) <= 0x1F3FF
+        or 0x1F1E6 <= ord(char) <= 0x1F1FF
+        or 0xE0100 <= ord(char) <= 0xE01EF
+        for char in text
+    )
+
+
+def _can_send_as_plain_text(text: str) -> bool:
+    """Use a single plain message only when existing Markdown will not be lost."""
+    if re.search(r'[`*_\[\]<>~]|\+\+|\^\^', text):
+        return False
+    return not re.search(r'(?m)^\s*(?:#{1,6}\s|>\s|[-+]\s|\d+[.)]\s)', text)
 
 # Standalone (out-of-process) send capabilities declared to Core's `send_message` router:
 # media=True routes file sends through `_standalone_send` instead of the text-only generic
@@ -694,6 +774,15 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             or extra.get("table_as_image", False),
             False,
         )
+        requested_table_layout = str(
+            os.getenv("MAX_TABLE_LAYOUT") or extra.get("table_layout") or "auto"
+        ).strip().lower()
+        if requested_table_layout not in ("auto", "table", "cards"):
+            logger.warning("MAX: invalid table layout %r; using auto", requested_table_layout)
+            requested_table_layout = "auto"
+        self._table_layout: str = requested_table_layout
+        # Explicit preferences are scoped to a MAX destination and this adapter lifetime.
+        self._chat_table_layouts: dict[str, str] = {}
         self._table_image_dir: Path = AUDIO_CACHE_DIR.parent / "table_images"
         if self._table_as_image:
             self._table_image_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1003,6 +1092,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             {"name": "resume", "description": "Возобновить сессию"},
             {"name": "sessions", "description": "Список сессий"},
             {"name": "help", "description": "Помощь"},
+            {"name": "tablelayout", "description": "Таблицы: table | cards | auto"},
             {"name": "stop", "description": "Остановить процессы"},
             {"name": "config", "description": "Конфигурация"},
             {"name": "restart", "description": "Перезапустить gateway"},
@@ -1582,6 +1672,18 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 self._stats["duplicate_suppressed"] += 1
                 return None
             self._remember_mid(mid, now)
+
+        # Handle only the dedicated command after authorization and deduplication.
+        # Do not infer settings from prose, quoted instructions, or attachments.
+        if text.split(maxsplit=1)[:1] == ["/tablelayout"]:
+            args = text.split()
+            if len(args) == 2 and args[1] in {"table", "cards", "auto"}:
+                self._chat_table_layouts[scoped_chat_id] = args[1]
+                await self.send(scoped_chat_id, f"Режим таблиц для этого чата: {args[1]}")
+            else:
+                current = self._chat_table_layouts.get(scoped_chat_id, self._table_layout)
+                await self.send(scoped_chat_id, f"Режим таблиц: {current}. Использование: /tablelayout table|cards|auto")
+            return None
 
         # Extract media
         media_urls, media_types = await self._extract_inbound_media(update, message, body)
@@ -2376,58 +2478,151 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         # ── Handle tables ─────────────────────────────────────────────
         # Table images (MAX_TABLE_AS_IMAGE) or text fallback
         image_tokens: list[str] = []
+        card_copies: list[str] = []
+        card_copy_positions: list[int] = []
+        generated_label_positions: set[int] = set()
 
-        if self._table_as_image:
-            # Try to render tables as images
-            import re as _re
+        # Parse image and text modes together so examples inside fenced blocks
+        # remain literal and layout markers have the same scope in both modes.
+        import re as _re
 
-            lines = content.split("\n")
-            new_lines = []
-            i = 0
-            while i < len(lines):
-                line = lines[i]
-                if _re.match(r"^\|.+\|", line):
-                    table_lines = []
-                    has_sep = False
-                    while i < len(lines) and _re.match(r"^\|.+\|", lines[i]):
-                        cur = lines[i]
-                        table_lines.append(cur)
-                        if _re.match(r"^\|[\s\-:|]+\|$", cur):
-                            has_sep = True
-                        i += 1
-                    if has_sep and len(table_lines) >= 2:
-                        token = await self._render_table_as_image(table_lines)
-                        if token:
-                            image_tokens.append(token)
-                            # Replace table with a compact text reference
-                            new_lines.append("📊 _таблица_")
-                        else:
-                            # Image failed — render as text
-                            converted = MaxAdapter._render_table(table_lines)
-                            new_lines.append(converted)
-                    else:
-                        new_lines.extend(table_lines)
-                else:
-                    new_lines.append(line)
+        lines = content.split("\n")
+        new_lines = []
+        i = 0
+        turn_layout = None
+        chat_layout = self._chat_table_layouts.get(chat_id)
+        fence_char = None
+        fence_length = 0
+        while i < len(lines):
+            line = lines[i]
+            fence = _re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+            if fence_char is not None:
+                if (fence and fence.group(1)[0] == fence_char
+                        and len(fence.group(1)) >= fence_length
+                        and not fence.group(2).strip()):
+                    fence_char = None
+                new_lines.append(line)
+                i += 1
+                continue
+            if fence and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
+                fence_char = fence.group(1)[0]
+                fence_length = len(fence.group(1))
+                turn_layout = None
+                new_lines.append(line)
+                i += 1
+                continue
+            marker = _re.fullmatch(r"\s*<!--\s*max-table\s*:\s*(table|cards)\s*-->\s*", line, _re.IGNORECASE)
+            if marker:
+                turn_layout = marker.group(1).lower()
+                i += 1
+                continue
+            prefix = _TABLE_CONTROL_PREFIX.match(line)
+            if prefix:
+                turn_layout = prefix.group(1).lower()
+                line = line[prefix.end():]
+            original_line = line
+            line = _strip_table_controls_in_line(line)
+            if line != original_line and not line.strip():
+                # Unsupported control alone must not affect the next table.
+                turn_layout = None
+                i += 1
+                continue
+            lines[i] = line
+            if _re.match(r"^\|.+\|", line):
+                table_lines = []
+                has_sep = False
+                while i < len(lines) and _re.match(r"^\|.+\|", lines[i]):
+                    cur = _strip_table_controls_in_line(lines[i])
+                    table_lines.append(cur)
+                    if _re.match(r"^\|[\s\-:|]+\|$", cur):
+                        has_sep = True
                     i += 1
-            content = "\n".join(new_lines)
-        else:
-            # Text-only mode (default)
-            content = self._convert_markdown_tables(content)
+                layout = turn_layout or chat_layout
+                turn_layout = None
+                if has_sep and len(table_lines) >= 2:
+                    token = None
+                    if self._table_as_image:
+                        if layout is None:
+                            token = await self._render_table_as_image(table_lines)
+                        else:
+                            token = await self._render_table_as_image(table_lines, layout=layout)
+                    if token:
+                        image_tokens.append(str(token))
+                        if getattr(token, "layout", "table") == "cards":
+                            text_copy = self._render_cards_text(table_lines)
+                            if text_copy:
+                                card_copies.append(text_copy)
+                                card_copy_positions.append(len(new_lines))
+                            label = "📋 _список_"
+                        else:
+                            label = "📊 _таблица_"
+                        generated_label_positions.add(len(new_lines))
+                        new_lines.append(label)
+                    elif (layout or self._table_layout) == "cards":
+                        # If explicit card rendering is unavailable, preserve
+                        # the requested readable list rather than a pipe table.
+                        text_copy = self._render_cards_text(table_lines)
+                        if text_copy:
+                            card_copies.append(text_copy)
+                            card_copy_positions.append(len(new_lines))
+                        generated_label_positions.add(len(new_lines))
+                        new_lines.append("📋 _список_")
+                    elif self._table_as_image:
+                        # If no table image can be produced, preserve the
+                        # original Markdown source as plain, copyable text.
+                        # The text-only grid renderer alters some symbols.
+                        card_copies.append("\n".join(table_lines))
+                        card_copy_positions.append(len(new_lines))
+                        generated_label_positions.add(len(new_lines))
+                        new_lines.append("📊 _таблица_")
+                    else:
+                        new_lines.append(MaxAdapter._render_table(table_lines))
+                else:
+                    new_lines.extend(table_lines)
+            else:
+                # A marker controls only an immediately adjacent table.
+                turn_layout = None
+                new_lines.append(line)
+                i += 1
+        content = "\n".join(new_lines)
+
+        # A plain message can carry the picture and an exact, copyable text
+        # together. Preserve Markdown in existing prose by falling back to the
+        # separate plain message whenever conversion would be ambiguous.
+        plain_main = False
+        if card_copies and all(
+            _can_send_as_plain_text(line)
+            for idx, line in enumerate(new_lines)
+            if idx not in generated_label_positions
+        ):
+            plain_lines = list(new_lines)
+            for idx in generated_label_positions:
+                plain_lines[idx] = plain_lines[idx].replace('_', '')
+            for idx, copy_text in zip(card_copy_positions, card_copies, strict=True):
+                plain_lines[idx] += "\n\n" + copy_text
+            candidate = "\n".join(plain_lines)
+            if (len(candidate) <= OUTBOUND_CHUNK_LIMIT
+                    and len(candidate.encode("utf-16-le", errors="surrogatepass")) // 2 <= OUTBOUND_CHUNK_LIMIT
+                    and len(self._numbered_outbound_chunks(candidate)) == 1):
+                content = candidate
+                card_copies.clear()
+                plain_main = True
 
         # ── Send ───────────────────────────────────────────────────────
         # Numbering prefixes are budgeted before the split, so no chunk is
         # truncated after the fact (CODE-02).
         chunks = self._numbered_outbound_chunks(content)
         last_result: SendResult | None = None
+        copy_reply_mid: str | None = None
 
         for idx, text in enumerate(chunks, start=1):
 
             body: dict[str, Any] = {
                 "text": text,
-                "format": "markdown",
                 "notify": True,
             }
+            if not plain_main:
+                body["format"] = "markdown"
 
             # Attach table images to the first chunk
             if idx == 1 and image_tokens:
@@ -2441,7 +2636,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             try:
                 resp = await self._http_client.post(
                     f"{MAX_API_BASE}/messages",
-                    params=params,
+                    params={**params, "disable_link_preview": "true"} if plain_main else params,
                     json=body,
                 )
                 resp.raise_for_status()
@@ -2461,9 +2656,83 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     ),
                     raw_response=data,
                 )
+                if idx == 1 and card_copies:
+                    copy_reply_mid = last_result.message_id or None
             except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
                 logger.error("MAX: send failed chunk %s/%s: %s", idx, len(chunks), exc)
                 return SendResult(success=False, error="Send failed (see logs)")
+
+        # Send copyable values as plain text in separate messages.  Markdown
+        # would turn source links into labels and could hide the URL on copy.
+        copy_params = {**params, "disable_link_preview": "true"}
+        copy_link = {"link": {"type": "REPLY", "mid": copy_reply_mid}} if copy_reply_mid else {}
+
+        async def report_copy_failure() -> None:
+            try:
+                notice = await self._http_client.post(
+                    f"{MAX_API_BASE}/messages", params=copy_params,
+                    json={"text": "Не удалось отправить текстовые данные. Попробуйте ещё раз.",
+                          "notify": False, **copy_link},
+                )
+                notice.raise_for_status()
+            except Exception:  # noqa: BLE001 — best effort when transport is failing
+                logger.warning("MAX: could not notify user about card text copy failure")
+
+        for copy_text in card_copies:
+            if _card_copy_needs_file(copy_text):
+                # Avoid flooding the chat with hundreds of messages; keep the
+                # complete copy as a UTF-8 text file rather than truncating it.
+                copy_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", suffix=".txt", prefix="max-list-",
+                        dir=self._table_image_dir, delete=False,
+                    ) as copy_file:
+                        copy_path = Path(copy_file.name)
+                        copy_file.write(copy_text)
+                    file_token = await self._upload(str(copy_path), "file")
+                    if not file_token:
+                        raise RuntimeError("file upload returned no token")
+                    for attempt in range(3):
+                        if attempt:
+                            await asyncio.sleep(2 ** attempt)
+                        response = await self._http_client.post(
+                            f"{MAX_API_BASE}/messages", params=copy_params,
+                            json={"text": "Полный текст данных приложен файлом.", "notify": False,
+                                  "attachments": [{"type": "file", "payload": {"token": file_token}}],
+                                  **copy_link},
+                        )
+                        if response.status_code == 400:
+                            try:
+                                not_ready = response.json().get("code") == "attachment.not.ready"
+                            except (ValueError, AttributeError):
+                                not_ready = False
+                            if not_ready and attempt < 2:
+                                continue
+                        response.raise_for_status()
+                        break
+                except Exception as exc:  # noqa: BLE001 — report copy failure
+                    logger.error("MAX: card text file send failed: %s", exc)
+                    await report_copy_failure()
+                    return SendResult(success=False, error="Card text file send failed (see logs)")
+                finally:
+                    if copy_path is not None:
+                        try:
+                            copy_path.unlink(missing_ok=True)
+                        except OSError:
+                            logger.warning("MAX: could not remove temporary card text file")
+                continue
+            for copy_chunk in self._numbered_outbound_chunks(copy_text):
+                try:
+                    response = await self._http_client.post(
+                        f"{MAX_API_BASE}/messages", params=copy_params,
+                        json={"text": copy_chunk, "notify": False, **copy_link},
+                    )
+                    response.raise_for_status()
+                except Exception as exc:  # noqa: BLE001 — transport errors must be reported
+                    logger.error("MAX: card text copy send failed: %s", exc)
+                    await report_copy_failure()
+                    return SendResult(success=False, error="Card text copy send failed (see logs)")
 
         if len(chunks) > 1:
             logger.info("MAX: split outbound message into %s chunks for %s", len(chunks), chat_id)
@@ -2517,6 +2786,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
     async def _perform_edit(self, state: _StreamEditState, content: str) -> SendResult:
         """Truncate/normalise ``content`` and PUT it to MAX (single attempt)."""
+        content = _strip_table_controls_for_edit(content)
         text = content[:MAX_MESSAGE_LENGTH - 3] + "..." if len(content) > MAX_MESSAGE_LENGTH else content
         text = self._convert_markdown_tables(text)
         body = {"text": text, "format": "markdown"}
@@ -3541,6 +3811,7 @@ def _env_enablement() -> dict | None:
         "MAX_WEBHOOK_SECRET": "webhook_secret",
         "MAX_WEBHOOK_URL": "webhook_url",
         "MAX_GROUP_POLICY": "group_policy",
+        "MAX_TABLE_LAYOUT": "table_layout",
     }
     for env_name, key in str_vars.items():
         value = get_max_secret(env_name) if env_name == "MAX_WEBHOOK_SECRET" else os.getenv(env_name, "").strip()
@@ -3618,6 +3889,8 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "cross_session_users": "MAX_CROSS_SESSION_USERS",
         "sessions_limit": "MAX_SESSIONS_LIMIT",
         "sessions_default_all": "MAX_SESSIONS_DEFAULT_ALL",
+        "table_as_image": "MAX_TABLE_AS_IMAGE",
+        "table_layout": "MAX_TABLE_LAYOUT",
     }
 
     for key, env_name in mapping.items():
@@ -3797,6 +4070,8 @@ def register(ctx) -> None:
     ctx.register_tool(name="max_send_attachments", toolset="max", schema=SCHEMA, handler=send_attachments, is_async=True)
 
     ctx.register_hook("transform_llm_output", transform_max_media_output)
+    from .mixins.table_prompt import table_prompt_context
+    ctx.register_hook("pre_llm_call", table_prompt_context)
 
     if skill_path.exists():
         ctx.register_skill(

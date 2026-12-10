@@ -41,6 +41,10 @@ When updating documentation:
 
 Write Markdown without manual line wrapping inside paragraphs. Use tables only for genuinely tabular references. Use relative internal links without a leading `/` or `../` when a repository-root-relative path works. State uncertainty plainly; include a source and verification date for external or version-dependent claims.
 
+## Backlog review
+
+Review `docs/specs/` alongside both backlog versions. Reconcile current open contracts, implementation, acceptance evidence and blockers with code, tests and relevant external state; keep historical observations dated. Update affected spec and backlog pairs together, preserve stable IDs, and report unverified acceptance rather than treating it as complete.
+
 ## Behavior specifications
 
 Follow [Development with Micro-Spec](micro-spec-development.md) for when to specify, contract structure, implementation, acceptance, and handoff. Trivial edits do not need a persistent spec; reuse an existing contract before creating another.

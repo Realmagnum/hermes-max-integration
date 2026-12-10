@@ -2,7 +2,7 @@
 
 [Russian version](20261013-interactive-questions_RU.md)
 
-Date: 2026-10-13. Status: specified, implementation pending. Source: the user's request to expose an interactive question action to the MAX agent and return button answers to the same session. Baseline `887611a`; approved live target is the existing test installation. Rendering methods already exist; their presence does not prove tool availability or correct callback handling.
+Date: 2026-10-13. Status: Q-001–006 verified, including live user acceptance; the baseline findings below are historical. Source: the user's request to expose an interactive question action to the MAX agent and return button answers to the same session. Baseline `887611a`; approved live target is the existing test installation. Rendering methods already exist; their presence does not prove tool availability or correct callback handling.
 
 ## Intent and boundaries
 

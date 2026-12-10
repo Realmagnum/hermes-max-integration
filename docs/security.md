@@ -44,7 +44,7 @@ The bundled Russian Trusted Root CA is added only to MAX API and upload clients.
 | `MAX_WEBHOOK_HOST` | `0.0.0.0` | ⚠️ the port listens on every interface | `127.0.0.1` behind a reverse proxy |
 | `MAX_GROUP_POLICY` | `allowlist` | ⚠️ policy uses AND semantics, empty list is closed (SEC-06) | `allowlist` with populated lists or `closed` |
 | `MAX_TABLE_AS_IMAGE` | `false` | — | as needed |
-| `MAX_AUTO_INSTALL_PLAYWRIGHT` | `false` | ⚠️ when `true` the plugin installs a package and browser from the network at runtime | keep `false` unless network installation is controlled |
+| `MAX_TABLE_LAYOUT` | `auto` | invalid values fall back to `auto` with a diagnostic | use `auto`, `table`, or `cards`; explicit modes take priority |
 | `MAX_WEBHOOK_INSECURE_DEV` | `false` | ⚠️ allows running webhook without secret only on loopback (127.0.0.1) | `false` for production, `true` for local development only |
 
 ### Minimal single-owner configuration
@@ -104,11 +104,19 @@ These audit findings describe changes at the stated revisions. Re-check current 
 | Object | Location | What to consider |
 |---|---|---|
 | Audio cache | `$HERMES_HOME/cache/audio/` (`~/.hermes/cache/audio/`), directory `0o700` | voice messages stay until removed manually; this is private data |
-| PNG tables | `~/.hermes/table_images/` | render cache whose key includes the engine |
+| PNG tables | `~/.hermes/table_images/` | render cache whose key includes layout and engine |
 | Message dedup | process memory (5 minutes) | not persistent, resets on restart |
 | Sessions | Hermes core (SessionDB) | `/sessions` isolated from other platforms by default (SEC-05) |
 | Logs | Hermes gateway log | URLs are logged without query and userinfo; message content is not redacted |
-| Network | MAX API + PyPI (when Playwright auto-install is on) | the plugin makes no network calls other than the MAX API and dependency downloads |
+| Network | MAX API | CDP connects to a local Chromium debugging endpoint; table rendering must not load remote resources or expose that endpoint outside loopback. Install `websockets` through the Hermes dependency workflow; the plugin does not auto-download Chromium at runtime |
+
+For CDP table rendering, install Chromium locally on the Hermes host and keep its
+sandbox enabled. Use an isolated temporary browser profile and a loopback-only,
+ephemeral debugging endpoint. Table-provided HTML remains escaped and must not
+trigger external network or local-file access. Pillow is the fallback for table
+layout. If explicit `cards` rendering fails, diagnostics must identify the
+fallback; a Pillow table must not be presented silently as cards. Environment
+`MAX_TABLE_LAYOUT` overrides `platforms.max.table_layout` in YAML.
 
 ## Audits performed: date, commit, scope
 

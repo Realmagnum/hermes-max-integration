@@ -53,53 +53,71 @@ grep -A8 "^stt:" ~/.hermes/config.yaml
 
 ### How it works
 
-Markdown tables (`| A | B |\n|---|---|`) rendered as PNG images.
-Primary renderer is **HTML→PNG via Playwright/Chromium** (fixed layout, native
-emoji, no cell overflow); if the package or browser is unavailable it falls back
-to classic Pillow rendering.
+Markdown tables (`| A | B |\n|---|---|`) can be rendered as PNG images. The primary
+HTML→PNG path sends the escaped table document to a locally installed Chromium
+through the Chrome DevTools Protocol (CDP); Python Playwright is not used. The
+Hermes Python environment needs the `websockets` dependency, and Chromium must
+already be installed on the host. If CDP rendering is unavailable or fails,
+Pillow remains the fallback for automatic and table layouts.
 
-**Render algorithm (v6):**
+The legacy `MAX_AUTO_INSTALL_PLAYWRIGHT` setting no longer installs anything.
+Install Chromium through the supported Core tooling before enabling image output.
+On newer Core versions the plugin uses Core's read-only Chromium resolver. On
+older Core, an absolute `AGENT_BROWSER_EXECUTABLE_PATH` or a Chromium executable
+on `PATH` supplies the browser; an invalid explicit path does not trigger a download.
 
-1. **Playwright (HTML→PNG):** table → HTML → screenshot via Chromium
-   (system Chrome when available, bundled otherwise)
-2. **Pillow (fallback):** parse markdown segments (`**bold**`, `*italic*`,
-   `` `code` ``), measure each cell via `draw.textlength()`, soft-wrap with
-   styles, draw with colored status icons
-3. PNG cache: the key includes the table text **and** the renderer engine —
-   switching engines never serves stale images
+The renderer estimates compact column widths from cell content, wraps
+long text, and bounds the output dimensions. The generated image can be zoomed in
+MAX. PNG cache keys distinguish both the selected layout and actual renderer.
+
+### Layout modes
+
+`MAX_TABLE_LAYOUT` selects `auto`, `table`, or `cards` (default: `auto`). The same
+setting can be placed at `platforms.max.table_layout`; the environment variable
+takes precedence over the YAML value. Invalid values use `auto` and produce a
+diagnostic.
+
+- **`auto`** conservatively uses a compact table. It uses cards only for a small
+  number of rows when several text columns benefit from wrapping.
+- **`table`** explicitly requests a compact table.
+- **`cards`** explicitly requests card layout and takes priority over automatic
+  selection. If card rendering fails, the failure is logged and the original
+  data is sent as a copyable plain-text list rather than silently substituting a Pillow table.
+
+In a MAX chat, `/tablelayout table`, `/tablelayout cards`, or `/tablelayout auto` sets the mode for that chat until the adapter restarts; `/tablelayout` shows the current mode. Explicit requests in natural language are passed to the model as turn-local formatting instructions. The model must emit a valid Markdown table and its requested layout marker, so delivery depends on model compliance. For image rendering, disable streaming for MAX using `display.platforms.max.streaming: false`; other platforms retain their own settings.
+
+When referring to tabular data, a request for a “list” means the card-image layout: each source row is a separate card. Ordinary non-tabular text lists remain text. Unknown table-control comments outside code blocks are removed from outgoing messages.
+
+A card image and its copyable list of all rows and columns share one plain-text message when the whole reply fits and existing Markdown formatting can be preserved. Otherwise the copy is sent as a separate plain-text reply. A table-grid image is not duplicated as text. Long text uses normal message splitting, and copies exceeding 32,000 characters are attached in full as a UTF-8 text file to avoid flooding the chat. A multi-message copy containing compound Unicode characters also uses a file to avoid splitting them. A separate copy replies to the image message when its ID is available.
+
+Pillow can render the table layout; explicit `cards` falls back to text.
 
 ### Parameters
 
 | Parameter | Value | Description |
 |-----------|-------|-------------|
 | `MAX_TABLE_AS_IMAGE` | `false` | Enable PNG render |
-| `MAX_AUTO_INSTALL_PLAYWRIGHT` | `false` | Auto-install Playwright + Chromium on first render |
-| `MAX_CELL_WIDTH` | `300px` | Max cell width |
-| `MAX_TABLE_WIDTH` | `1200px` | Max table width |
-| `CELL_PAD_X` | `22px` | Horizontal padding |
-| `CELL_PAD_Y` | `14px` | Vertical padding |
+| `MAX_TABLE_LAYOUT` | `auto` | Layout: `auto`, `table`, or `cards`; overrides `platforms.max.table_layout` |
 
 ### Status Icons
 
 | Emoji | Unicode | Color | Meaning |
 |-------|---------|-------|---------|
-| ✅ | ✓ | `#16a34a` | Done |
-| ❌ | ✗ | `#dc2626` | Failed |
-| ⚠️ | ⚠ | `#ea580c` | Warning |
-| ⏳ | ◷ | `#ca8a04` | Pending |
-| ▶ | ▶ | `#2563eb` | In progress |
+| ✅ | ✅ | `#087344` | Done |
+| ❌ | ❌ | `#b42318` | Failed |
+| ⚠️ | ⚠️ | `#9a4400` | Warning |
+| ⏳ | ⏳ | `#1d539e` | Pending |
 
 ### Troubleshooting
 
-**Pillow/Playwright not installed:**
-```bash
-python scripts/setup-playwright.py          # installs playwright + Chromium
-python -m pip install Pillow                # fallback renderer
-```
+**CDP table render unavailable:** Install Chromium locally on the host running
+Hermes and ensure `websockets` is installed in the Hermes Python environment.
+Pillow provides the table-layout fallback; explicit cards failures are logged
+and the table is retained as text.
 
 **Text truncated:**
-- Increase `MAX_CELL_WIDTH`
-- Check fonts: `fc-list | grep -i dejavu`
+- Check whether the image used the CDP renderer or the Pillow fallback in logs.
+- Check available fonts and provide a reproducible table example for diagnosis.
 
 **Bad rendering:**
 - Ensure `draw.textlength()` is used (not `wcswidth * 0.6`)

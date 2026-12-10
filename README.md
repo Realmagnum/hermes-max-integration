@@ -28,7 +28,7 @@
 | 🔘 | **Interactive controls** | Model picker, command approvals and clarify choices, including Other |
 | 📎 | **Native attachments** | Images, video, audio and documents; file-only agent replies gain a filename caption |
 | 🎤 | **Voice messages** | Downloaded and passed to Hermes Core STT; transcription is configured in Core |
-| 📊 | **Readable tables** | Optional Markdown → PNG, with Playwright/Chromium and a Pillow fallback |
+| 📊 | **Readable tables** | Optional Markdown → PNG via isolated Chromium/CDP, with a Pillow fallback |
 | 📡 | **Two transports** | Long polling by default, or HTTPS webhook with secret validation |
 | 🔒 | **Access controls** | User/group allowlists and callback ownership checks |
 | 🖥️ | **Desktop companion** | MAX sessions sidebar, English default and Russian localization |
@@ -50,7 +50,7 @@ Configuration, optional dependencies and production procedures: [setup](docs/set
 
 ## 📊 Tables that stay readable
 
-Enable `MAX_TABLE_AS_IMAGE=true` to turn Markdown tables into a shareable PNG. Install the renderer in the gateway's Python environment; [renderer setup and fallback](docs/features.md).
+Enable `MAX_TABLE_AS_IMAGE=true` to turn Markdown tables into a shareable PNG. The CDP renderer uses a locally installed Chromium and the `websockets` Python dependency in the Hermes environment; Pillow remains the fallback. Choose `auto`, `table`, or `cards` with `MAX_TABLE_LAYOUT` (default `auto`). See [renderer setup, layout modes, and fallback](docs/features.md).
 
 **Source table:**
 
