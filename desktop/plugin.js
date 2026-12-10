@@ -47,7 +47,9 @@ const messages = {
     openCommand: 'MAX: Open Sessions List',
     toggleCommand: 'MAX: Toggle Statusbar Icon',
     statusbarOn: 'MAX statusbar icon enabled',
-    statusbarOff: 'MAX statusbar icon disabled'
+    statusbarOff: 'MAX statusbar icon disabled',
+    rendererCdpTitle: 'Table rendering: Chromium/CDP active',
+    rendererPillowTitle: 'Table rendering: Pillow fallback (Chromium not found)'
   },
   ru: {
     title: 'Сессии MAX',
@@ -70,7 +72,9 @@ const messages = {
     openCommand: 'MAX: Открыть список сессий',
     toggleCommand: 'MAX: Переключить значок в статусбаре',
     statusbarOn: 'Иконка MAX включена в статусбаре',
-    statusbarOff: 'Иконка MAX отключена в статусбаре'
+    statusbarOff: 'Иконка MAX отключена в статусбаре',
+    rendererCdpTitle: 'Рендер таблиц: активен Chromium/CDP',
+    rendererPillowTitle: 'Рендер таблиц: резервный Pillow (Chromium не найден)'
   }
 }
 
@@ -338,6 +342,12 @@ function MaxSessionsView() {
                         variant: 'outline',
                         className: 'font-mono text-xs px-2 py-0.5 text-muted-foreground border-border/80',
                         children: String(pluginStatus.transport)
+                      }) : null,
+                      pluginStatus?.table_as_image && pluginStatus?.table_renderer && pluginStatus.table_renderer !== 'disabled' ? jsx(Badge, {
+                        variant: 'outline',
+                        title: t(pluginStatus.table_renderer === 'cdp' ? 'rendererCdpTitle' : 'rendererPillowTitle'),
+                        className: 'font-mono text-xs px-2 py-0.5 text-muted-foreground border-border/80',
+                        children: pluginStatus.table_renderer === 'cdp' ? 'CDP' : 'Pillow'
                       }) : null,
                       totalTokensAll > 0 ? jsx(Badge, {
                         variant: 'outline',

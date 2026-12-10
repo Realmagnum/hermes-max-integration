@@ -4,6 +4,7 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [2.12.0] — 2026-11-29
 
+- **Extended RPC & Desktop diagnostics (`DSP-001–003`):** `_plugin_status_rpc` now reports `table_renderer` (`cdp`/`pillow`/`disabled`), `chromium_available`, and `sessions_resume_full_tail` without leaking paths or secrets; Hermes Desktop (`desktop/plugin.js`) renders a `CDP`/`Pillow` badge next to the transport pill. [DSP-001–003](docs/specs/20261210-desktop-diagnostics-rpc.md).
 - **In-place picker editing & safe fallback (`PCK-001–004`, closes `PICKER-01`):** `/model` pagination, provider/back transitions, and `/sessions` refresh now edit the existing interactive message in place (`PUT /messages` with updated `inline_keyboard`), falling back to send-before-delete with state rollback so a failed transition never destroys an active picker. [PCK-001–004](docs/specs/20261210-picker-edit-pagination.md).
 - **Bot command menu (`/context`):** registered `/context` in MAX slash commands (`PATCH /me/commands`, 23/32 total) and updated the README command list.
 - **Full tail replay on `/sessions` switch (`MAX_SESSIONS_RESUME_FULL_TAIL`, default on):** after selecting a session button and posting the short confirmation card, the adapter sends the last 2 non-empty `user`/`assistant` messages in full as separate messages (chunked `<= 3600` chars, `voice_after_text=False`). [SRT-001–005](docs/specs/20261210-sessions-resume-full-tail.md).

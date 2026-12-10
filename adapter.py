@@ -4407,18 +4407,32 @@ def _plugin_status_rpc(
     Never returns tokens, webhook secrets, or user PII.
     """
     from .credential_support import get_max_secret
+    from .mixins.table_cdp import _resolve_browser
 
     webhook_url = get_max_secret("MAX_WEBHOOK_URL")
     table_layout = (get_max_secret("MAX_TABLE_LAYOUT") or "auto").lower()
     if table_layout not in {"auto", "table", "cards"}:
         table_layout = "auto"
+    table_as_image = _coerce_bool(get_max_secret("MAX_TABLE_AS_IMAGE"), False)
+    try:
+        chromium_available = bool(_resolve_browser())
+    except Exception:  # noqa: BLE001 — diagnostics must never fail RPC status
+        chromium_available = False
+    table_renderer = (
+        "disabled" if not table_as_image
+        else ("cdp" if chromium_available else "pillow")
+    )
+    raw_tail = get_max_secret("MAX_SESSIONS_RESUME_FULL_TAIL")
     return {
         "platform": "max",
         "transport": "webhook" if webhook_url else "polling",
         "token_configured": bool(get_max_secret("MAX_BOT_TOKEN")),
-        "table_as_image": _coerce_bool(get_max_secret("MAX_TABLE_AS_IMAGE"), False),
+        "table_as_image": table_as_image,
         "table_layout": table_layout,
+        "table_renderer": table_renderer,
+        "chromium_available": chromium_available,
         "voice_after_text": _coerce_bool(get_max_secret("MAX_VOICE_AFTER_TEXT"), False),
+        "sessions_resume_full_tail": _coerce_bool(raw_tail if raw_tail else None, True),
     }
 
 

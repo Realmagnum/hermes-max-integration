@@ -79,12 +79,16 @@ def test_register_exposes_status_rpc_on_v1_and_skips_on_minimum_core(monkeypatch
     adapter.register(_CtxV1())
     assert "status" in registered_rpc
 
+    import importlib
+
+    table_cdp_mod = importlib.import_module(f"{adapter.__package__}.mixins.table_cdp")
     monkeypatch.setenv("MAX_BOT_TOKEN", "super-secret-token-value")
     monkeypatch.setenv("MAX_WEBHOOK_SECRET", "super-secret-webhook")
     monkeypatch.setenv("MAX_WEBHOOK_URL", "https://example.invalid/max/webhook")
     monkeypatch.setenv("MAX_TABLE_AS_IMAGE", "true")
     monkeypatch.setenv("MAX_TABLE_LAYOUT", "cards")
     monkeypatch.setenv("MAX_VOICE_AFTER_TEXT", "true")
+    monkeypatch.setattr(table_cdp_mod, "_resolve_browser", lambda: "/opt/secret-chromium/chrome")
 
     payload = registered_rpc["status"]({}, session_id="s-1")
     assert payload == {
@@ -93,11 +97,28 @@ def test_register_exposes_status_rpc_on_v1_and_skips_on_minimum_core(monkeypatch
         "token_configured": True,
         "table_as_image": True,
         "table_layout": "cards",
+        "table_renderer": "cdp",
+        "chromium_available": True,
         "voice_after_text": True,
+        "sessions_resume_full_tail": True,
     }
     serialized = str(payload)
     assert "super-secret-token-value" not in serialized
     assert "super-secret-webhook" not in serialized
+    assert "/opt/secret-chromium" not in serialized
+
+    # Pillow fallback when Chromium is missing + sessions_resume_full_tail=false
+    monkeypatch.setattr(table_cdp_mod, "_resolve_browser", lambda: None)
+    monkeypatch.setenv("MAX_SESSIONS_RESUME_FULL_TAIL", "false")
+    pillow_payload = registered_rpc["status"]({}, session_id="s-2")
+    assert pillow_payload["table_renderer"] == "pillow"
+    assert pillow_payload["chromium_available"] is False
+    assert pillow_payload["sessions_resume_full_tail"] is False
+
+    # Disabled table renderer when MAX_TABLE_AS_IMAGE=false
+    monkeypatch.setenv("MAX_TABLE_AS_IMAGE", "false")
+    disabled_payload = registered_rpc["status"]({}, session_id="s-3")
+    assert disabled_payload["table_renderer"] == "disabled"
 
     class _CtxMinCore:
         def register_platform(self, **_kwargs):

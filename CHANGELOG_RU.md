@@ -4,6 +4,7 @@
 
 ## [2.12.0] — 2026-11-29
 
+- **Расширенная диагностика RPC и Desktop (`DSP-001–003`):** `_plugin_status_rpc` теперь возвращает `table_renderer` (`cdp`/`pillow`/`disabled`), `chromium_available` и `sessions_resume_full_tail` без утечки путей и секретов; в Hermes Desktop (`desktop/plugin.js`) отображается бейдж `CDP`/`Pillow` рядом с транспортом. [DSP-001–003](docs/specs/20261210-desktop-diagnostics-rpc_RU.md).
 - **Редактирование picker на месте и безопасный fallback (`PCK-001–004`, закрывает `PICKER-01`):** пагинация `/model`, переходы provider/back и обновление `/sessions` теперь редактируют существующее сообщение на месте (`PUT /messages` с обновлённой `inline_keyboard`), с fallback send-before-delete и откатом состояния, чтобы сбой отправки не удалял рабочий picker. [PCK-001–004](docs/specs/20261210-picker-edit-pagination_RU.md).
 - **Меню команд бота (`/context`):** зарегистрирована команда `/context` в списке slash-команд MAX (`PATCH /me/commands`, всего 23 из 32) и актуализирован список команд в README.
 - **Полная подгрузка 2 последних сообщений при переключении `/sessions` (`MAX_SESSIONS_RESUME_FULL_TAIL`, по умолчанию вкл.):** после выбора сессии кнопкой и краткой карточки подтверждения адаптер отправляет последние 2 непустых сообщения `user`/`assistant` целиком отдельными сообщениями (чанкинг `<= 3600` символов, без автоозвучки). [SRT-001–005](docs/specs/20261210-sessions-resume-full-tail_RU.md).
