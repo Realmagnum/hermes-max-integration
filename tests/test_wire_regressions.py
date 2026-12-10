@@ -276,10 +276,10 @@ class TestCallbackRouting:
             message_callback("model:provider:deepseek", mid="mid-provider")
         )
 
-        posts = max_api.calls("POST", "/messages")
-        assert posts, "a dialog callback must reach the picker"
-        assert max_api.params(posts[-1]) == {"user_id": str(DIALOG_USER_ID)}
-        assert "chat_id" not in max_api.params(posts[-1])
+        puts = max_api.calls("PUT", "/messages")
+        assert puts, "a dialog callback must reach the picker"
+        assert max_api.params(puts[-1]) == {"message_id": "mid-provider"}
+        assert a._model_picker_state[f"user:{DIALOG_USER_ID}"]["model_msg_id"] == "mid-provider"
 
     async def test_captured_group_model_callback_uses_group_scope(
         self, make_adapter, max_api
@@ -306,9 +306,10 @@ class TestCallbackRouting:
             _group_callback("model:provider:deepseek", mid="mid-provider")
         )
 
-        posts = max_api.calls("POST", "/messages")
-        assert posts, "the group callback must reach the picker"
-        assert max_api.params(posts[-1]) == {"chat_id": str(GROUP_CHAT_ID)}
+        puts = max_api.calls("PUT", "/messages")
+        assert puts, "the group callback must reach the picker"
+        assert max_api.params(puts[-1]) == {"message_id": "mid-provider"}
+        assert a._model_picker_state[f"chat:{GROUP_CHAT_ID}"]["model_msg_id"] == "mid-provider"
 
 
 # ═════════════════════════════════════════════════════════════════════════
