@@ -4,6 +4,7 @@
 
 ## [2.12.0] — 2026-11-29
 
+- **Меню команд бота (`/context`):** зарегистрирована команда `/context` в списке slash-команд MAX (`PATCH /me/commands`, всего 23 из 32) и актуализирован список команд в README.
 - **Полная подгрузка 2 последних сообщений при переключении `/sessions` (`MAX_SESSIONS_RESUME_FULL_TAIL`, по умолчанию вкл.):** после выбора сессии кнопкой и краткой карточки подтверждения адаптер отправляет последние 2 непустых сообщения `user`/`assistant` целиком отдельными сообщениями (чанкинг `<= 3600` символов, без автоозвучки). [SRT-001–005](docs/specs/20261210-sessions-resume-full-tail_RU.md).
 - **Предложение установки Chromium при настройке (`OLY-006`):** в `after-install*.md` и `plugin.yaml` добавлена подсказка `hermes pm install chromium` для CDP-таблиц и карточек; `hermes gateway setup` по умолчанию предлагает включить PNG-таблицы (`MAX_TABLE_AS_IMAGE`) и скачать отсутствующий Chromium (`Yes`), запуская `hermes pm install chromium` при подтверждении и сохраняя Pillow-fallback при отказе. [OLY-006](docs/specs/20261210-hermes-v1-olympus-compat_RU.md).
 - **Совместимость с Hermes Agent v1.0.0 (Olympus):** `CURRENT_CORE_SHA` в CI переведён на `v1.0.0` (`2e0157dd93`), исправлены права исполнения в `test_table_cdp.py` на Linux, добавлена `config_schema` в `plugin.yaml` для `hermes plugins config max-platform`, зарегистрирована команда `/mute` в MAX, добавлен read-only RPC `ctx.register_rpc("status", ...)` с опциональным бейджем транспорта в Desktop. [OLY-001–005](docs/specs/20261210-hermes-v1-olympus-compat_RU.md).

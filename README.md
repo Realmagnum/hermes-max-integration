@@ -77,11 +77,11 @@ Direct `hermes send` and cron paths without the output hook still need text: `re
 
 ## ⌨️ Slash commands
 
-20 commands are registered when possible; registration failure is non-fatal.
+23 commands are registered when possible; registration failure is non-fatal.
 
-**Core:** `/start`, `/new` (`/reset`), `/status`, `/model`, `/resume`, `/sessions`, `/help`, `/stop`, `/config`, `/restart`.
+**Core:** `/start`, `/new` (`/reset`), `/status`, `/model`, `/resume`, `/sessions`, `/help`, `/tablelayout`, `/stop`, `/config`, `/restart`.
 
-**Additional:** `/retry`, `/undo [N]`, `/title [name]`, `/branch` (`/fork`), `/compress` (`/compact`), `/rollback [number]`, `/background` (`/bg`, `/btw`), `/agents` (`/tasks`), `/queue` (`/q`), `/topic`.
+**Additional:** `/retry`, `/undo [N]`, `/title [name]`, `/branch` (`/fork`), `/compress` (`/compact`), `/rollback [number]`, `/background` (`/bg`, `/btw`), `/agents` (`/tasks`), `/queue` (`/q`), `/topic`, `/mute`, `/context`.
 
 ## 🛡️ Security and compatibility
 

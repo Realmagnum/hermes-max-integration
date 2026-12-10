@@ -50,6 +50,7 @@ async def test_register_bot_commands_includes_mute_within_max_limit(make_adapter
     sent = inst._http_client.patch.call_args.kwargs["json"]["commands"]
     names = [cmd["name"] for cmd in sent]
     assert "mute" in names
+    assert "context" in names
     assert len(names) <= 32
 
 

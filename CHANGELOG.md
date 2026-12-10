@@ -4,6 +4,7 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [2.12.0] — 2026-11-29
 
+- **Bot command menu (`/context`):** registered `/context` in MAX slash commands (`PATCH /me/commands`, 23/32 total) and updated the README command list.
 - **Full tail replay on `/sessions` switch (`MAX_SESSIONS_RESUME_FULL_TAIL`, default on):** after selecting a session button and posting the short confirmation card, the adapter sends the last 2 non-empty `user`/`assistant` messages in full as separate messages (chunked `<= 3600` chars, `voice_after_text=False`). [SRT-001–005](docs/specs/20261210-sessions-resume-full-tail.md).
 - **Interactive Chromium setup hint (`OLY-006`):** `after-install*.md` and `plugin.yaml` document `hermes pm install chromium` for CDP tables/cards; `hermes gateway setup` now defaults PNG table rendering (`MAX_TABLE_AS_IMAGE`) and missing-Chromium download to enabled (`Yes`), running `hermes pm install chromium` on confirmation and falling back cleanly to Pillow otherwise. [OLY-006](docs/specs/20261210-hermes-v1-olympus-compat.md).
 - **Hermes Agent v1.0.0 (Olympus) compatibility:** pinned CI `CURRENT_CORE_SHA` to `v1.0.0` (`2e0157dd93`), fixed Linux executable bit in `test_table_cdp.py`, declared `config_schema` in `plugin.yaml` for `hermes plugins config max-platform`, registered `/mute` in MAX bot commands, and added read-only `ctx.register_rpc("status", ...)` with graceful Desktop status badge fallback. [OLY-001–005](docs/specs/20261210-hermes-v1-olympus-compat.md).

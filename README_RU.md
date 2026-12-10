@@ -77,11 +77,11 @@ hermes gateway setup
 
 ## ⌨️ Slash-команды
 
-При возможности регистрируются 20 команд; ошибка регистрации не мешает работе.
+При возможности регистрируются 23 команды; ошибка регистрации не мешает работе.
 
-**Основные:** `/start`, `/new` (`/reset`), `/status`, `/model`, `/resume`, `/sessions`, `/help`, `/stop`, `/config`, `/restart`.
+**Основные:** `/start`, `/new` (`/reset`), `/status`, `/model`, `/resume`, `/sessions`, `/help`, `/tablelayout`, `/stop`, `/config`, `/restart`.
 
-**Дополнительные:** `/retry`, `/undo [N]`, `/title [name]`, `/branch` (`/fork`), `/compress` (`/compact`), `/rollback [number]`, `/background` (`/bg`, `/btw`), `/agents` (`/tasks`), `/queue` (`/q`), `/topic`.
+**Дополнительные:** `/retry`, `/undo [N]`, `/title [name]`, `/branch` (`/fork`), `/compress` (`/compact`), `/rollback [number]`, `/background` (`/bg`, `/btw`), `/agents` (`/tasks`), `/queue` (`/q`), `/topic`, `/mute`, `/context`.
 
 ## 🛡️ Безопасность и совместимость
 
