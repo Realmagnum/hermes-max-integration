@@ -3836,6 +3836,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         start = page * PAGE_SIZE
         models = all_models[start:start + PAGE_SIZE]
 
+        # Preserve previous page/provider state in case both edit and fallback send fail (PCK-003).
+        prev_provider = state.get("selected_provider")
+        prev_page = state.get("model_page")
+        prev_total_pages = state.get("model_total_pages")
+
         # Update state with current page
         state["selected_provider"] = provider_slug
         state["model_page"] = page
@@ -3896,36 +3901,44 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             "payload": "model:cancel",
         }])
 
-        # Edit the original message to show models
-        if is_pagination:
-            # Pagination: delete old model message, send new one with updated page counter
-            model_msg_id = state.get("model_msg_id", "")
-            if model_msg_id:
-                # Delete old model message (text + buttons)
-                await self.delete_message(chat_id, model_msg_id)
-                # Send new message with models (text + buttons together)
-                result = await self._post_interactive(chat_id, text, buttons)
-                if result.success:
-                    state["model_msg_id"] = result.message_id
-                    self._model_picker_state[str(chat_id)] = state
-            else:
-                # Fallback: send new message
-                result = await self._post_interactive(chat_id, text, buttons)
-                if result.success:
-                    state["model_msg_id"] = result.message_id
-                    self._model_picker_state[str(chat_id)] = state
-        else:
-            # Initial display: clean up provider message so it is replaced by models
-            provider_msg_id = state.get("provider_msg_id", "")
-            if provider_msg_id:
-                await self.delete_message(chat_id, provider_msg_id)
-                state["provider_msg_id"] = ""
+        # PCK-002 / PCK-003: edit active picker message in place; on failure, send-before-delete
+        # and roll back state if both edit and fallback send fail so the existing picker survives.
+        old_msg_id = (
+            state.get("model_msg_id", "") if is_pagination
+            else (state.get("provider_msg_id", "") or state.get("model_msg_id", ""))
+        )
+        edited = False
+        if old_msg_id:
+            edit_result = await self._edit_interactive(chat_id, old_msg_id, text, buttons)
+            if edit_result.success:
+                edited = True
+                state["model_msg_id"] = old_msg_id
+                if not is_pagination:
+                    state["provider_msg_id"] = ""
+                self._model_picker_state[str(chat_id)] = state
 
-            # Send new message with models (text + buttons together)
-            model_msg_result = await self._post_interactive(chat_id, text, buttons)
-            # Store model message ID for pagination (this message has both text and buttons)
-            if model_msg_result.success:
-                state["model_msg_id"] = model_msg_result.message_id
+        if not edited:
+            post_result = await self._post_interactive(chat_id, text, buttons)
+            if post_result.success and post_result.message_id:
+                state["model_msg_id"] = post_result.message_id
+                if not is_pagination:
+                    state["provider_msg_id"] = ""
+                self._model_picker_state[str(chat_id)] = state
+                if old_msg_id and old_msg_id != post_result.message_id:
+                    await self.delete_message(chat_id, old_msg_id)
+            else:
+                if prev_provider is None:
+                    state.pop("selected_provider", None)
+                else:
+                    state["selected_provider"] = prev_provider
+                if prev_page is None:
+                    state.pop("model_page", None)
+                else:
+                    state["model_page"] = prev_page
+                if prev_total_pages is None:
+                    state.pop("model_total_pages", None)
+                else:
+                    state["model_total_pages"] = prev_total_pages
                 self._model_picker_state[str(chat_id)] = state
 
     async def _on_model_page_selected(
@@ -4024,30 +4037,31 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             "payload": "model:cancel",
         }])
 
-        logger.info("MAX model picker (back): sending %d providers from state, %d button rows", len(providers[:20]), len(buttons))
+        logger.info("MAX model picker (back): updating %d providers from state, %d button rows", len(providers[:20]), len(buttons))
 
-        # Delete old messages (provider + model buttons)
+        # PCK-002 / PCK-003: edit active picker message in place; fallback to send-before-delete.
         model_msg_id = state.get("model_msg_id", "")
-        if model_msg_id:
-            await self.delete_message(chat_id, model_msg_id)
-            state["model_msg_id"] = ""  # Clear after deletion
-
         provider_msg_id = state.get("provider_msg_id", "")
-        if provider_msg_id:
-            await self.delete_message(chat_id, provider_msg_id)
-            # provider_msg_id will be updated with new ID below
+        active_msg_id = model_msg_id or provider_msg_id
+        if active_msg_id:
+            edit_result = await self._edit_interactive(chat_id, active_msg_id, text, buttons)
+            if edit_result.success:
+                state["provider_msg_id"] = active_msg_id
+                state["model_msg_id"] = ""
+                self._model_picker_state[str(chat_id)] = state
+                other_id = provider_msg_id if active_msg_id == model_msg_id else ""
+                if other_id and other_id != active_msg_id:
+                    await self.delete_message(chat_id, other_id)
+                return
 
-        # Small delay to ensure MAX API processes deletions before sending new message
-        import asyncio
-        await asyncio.sleep(0.3)
-
-        # Send fresh provider message
         result = await self._post_interactive(chat_id, text, buttons)
-
-        # Store new provider message ID for next cleanup
-        if result.success:
+        if result.success and result.message_id:
             state["provider_msg_id"] = result.message_id
+            state["model_msg_id"] = ""
             self._model_picker_state[str(chat_id)] = state
+            for old_id in (model_msg_id, provider_msg_id):
+                if old_id and old_id != result.message_id:
+                    await self.delete_message(chat_id, old_id)
 
     async def _on_model_cancel(self, chat_id: str, user_id: str) -> None:
         """Cancel model picker: delete all messages and clear state."""

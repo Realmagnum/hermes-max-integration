@@ -4,6 +4,7 @@
 
 ## [2.12.0] — 2026-11-29
 
+- **Редактирование picker на месте и безопасный fallback (`PCK-001–004`, закрывает `PICKER-01`):** пагинация `/model`, переходы provider/back и обновление `/sessions` теперь редактируют существующее сообщение на месте (`PUT /messages` с обновлённой `inline_keyboard`), с fallback send-before-delete и откатом состояния, чтобы сбой отправки не удалял рабочий picker. [PCK-001–004](docs/specs/20261210-picker-edit-pagination_RU.md).
 - **Меню команд бота (`/context`):** зарегистрирована команда `/context` в списке slash-команд MAX (`PATCH /me/commands`, всего 23 из 32) и актуализирован список команд в README.
 - **Полная подгрузка 2 последних сообщений при переключении `/sessions` (`MAX_SESSIONS_RESUME_FULL_TAIL`, по умолчанию вкл.):** после выбора сессии кнопкой и краткой карточки подтверждения адаптер отправляет последние 2 непустых сообщения `user`/`assistant` целиком отдельными сообщениями (чанкинг `<= 3600` символов, без автоозвучки). [SRT-001–005](docs/specs/20261210-sessions-resume-full-tail_RU.md).
 - **Предложение установки Chromium при настройке (`OLY-006`):** в `after-install*.md` и `plugin.yaml` добавлена подсказка `hermes pm install chromium` для CDP-таблиц и карточек; `hermes gateway setup` по умолчанию предлагает включить PNG-таблицы (`MAX_TABLE_AS_IMAGE`) и скачать отсутствующий Chromium (`Yes`), запуская `hermes pm install chromium` при подтверждении и сохраняя Pillow-fallback при отказе. [OLY-006](docs/specs/20261210-hermes-v1-olympus-compat_RU.md).

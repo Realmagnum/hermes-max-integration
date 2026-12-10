@@ -163,6 +163,7 @@ class TestModelCallback:
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"message": {"body": {"mid": "mid-models"}}}
         a._http_client.post = AsyncMock(return_value=mock_resp)
+        a._http_client.put = AsyncMock(return_value=MagicMock(status_code=200, json=MagicMock(return_value={"success": True})))
         a._http_client.delete = AsyncMock(return_value=mock_resp)
         return a
 
@@ -185,8 +186,9 @@ class TestModelCallback:
         result = await a._on_callback(payload)
         # Provider selection just shows models, returns None (no text response)
         assert result is None
-        # _post_interactive should have been called (sends new message with models)
-        a._http_client.post.assert_called_once()
+        # PCK-002: _edit_interactive updates the existing message in place
+        a._http_client.put.assert_called_once()
+        a._http_client.post.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_model_pick_callback(self):
@@ -242,14 +244,14 @@ class TestModelCallback:
         result = await a._on_callback(payload)
         assert result is None
 
-        # Should have deleted both old messages
-        a.delete_message.assert_any_call("user:42", "mid-models")
-        a.delete_message.assert_any_call("user:42", "mid-provider")
-        # Should have sent new provider message
-        assert a._http_client.post.called
-        # State should be preserved with new provider_msg_id
+        # PCK-002: edits mid-models in place and cleans up superseded mid-provider
+        a._http_client.put.assert_called_once()
+        a._http_client.post.assert_not_called()
+        a.delete_message.assert_called_once_with("user:42", "mid-provider")
+        # State should be preserved with provider_msg_id pointing to the edited message
         assert "user:42" in a._model_picker_state
-        assert a._model_picker_state["user:42"]["provider_msg_id"] == "mid-provider-new"
+        assert a._model_picker_state["user:42"]["provider_msg_id"] == "mid-models"
+        assert a._model_picker_state["user:42"]["model_msg_id"] == ""
 
     @pytest.mark.asyncio
     async def test_unknown_model_callback(self):
@@ -288,9 +290,9 @@ class TestModelCallback:
         result = await a._on_callback(payload)
         assert result is None
 
-        # Get the sent buttons
-        post_call = a._http_client.post.call_args
-        body = post_call[1]["json"]
+        # Get the edited buttons (PCK-002)
+        put_call = a._http_client.put.call_args
+        body = put_call[1]["json"]
         buttons = body["attachments"][0]["payload"]["buttons"]
 
         # Should have 20 model buttons + Prev/Next + Back
@@ -329,12 +331,13 @@ class TestModelCallback:
         payload = _callback("model:provider:p1", mid="mid-provider-1")
         await a._on_callback(payload)
 
-        # Provider message should be deleted
-        a.delete_message.assert_called_once_with("user:42", "mid-provider-1")
+        # PCK-002: provider message is edited in place into model list; no delete
+        a._http_client.put.assert_called_once()
+        a.delete_message.assert_not_called()
 
         state = a._model_picker_state["user:42"]
         assert state["provider_msg_id"] == ""
-        assert state["model_msg_id"] == "mid-models"
+        assert state["model_msg_id"] == "mid-provider-1"
 
     @pytest.mark.asyncio
     async def test_page_navigation(self):
@@ -366,14 +369,14 @@ class TestModelCallback:
         result = await a._on_callback(payload)
         assert result is None
 
-        # Should have deleted old model message
-        a.delete_message.assert_called_once_with("user:42", "mid-models")
-        # Should have sent new message with models
-        a._http_client.post.assert_called_once()
+        # PCK-002: edits mid-models in place without deleting
+        a._http_client.put.assert_called_once()
+        a.delete_message.assert_not_called()
+        a._http_client.post.assert_not_called()
 
-        # Get the sent buttons
-        post_call = a._http_client.post.call_args
-        body = post_call[1]["json"]
+        # Get the edited buttons
+        put_call = a._http_client.put.call_args
+        body = put_call[1]["json"]
         buttons = body["attachments"][0]["payload"]["buttons"]
 
         # Second page: models 10-19 (10 models with PAGE_SIZE=10)
@@ -384,6 +387,54 @@ class TestModelCallback:
         nav_buttons = [b for row in buttons for b in row if "model:page" in b.get("payload", "")]
         assert len(nav_buttons) == 1  # Only Prev
         assert nav_buttons[0]["payload"] == "model:page:bigprovider:0"
+
+    @pytest.mark.asyncio
+    async def test_pck_003_edit_failure_falls_back_to_send_before_delete(self):
+        """PCK-003: when PUT edit fails, send new page first and only then delete old message."""
+        a = self._make_adapter()
+        events: list[str] = []
+        a._http_client.put = AsyncMock(side_effect=RuntimeError("edit refused"))
+
+        async def _post_side_effect(*args, **kwargs):
+            events.append("post")
+            resp = MagicMock(status_code=200)
+            resp.json.return_value = {"message": {"body": {"mid": "mid-page-2"}}}
+            return resp
+
+        async def _del_side_effect(chat_id, mid):
+            events.append(f"delete:{mid}")
+            return MagicMock(success=True)
+
+        a._http_client.post = AsyncMock(side_effect=_post_side_effect)
+        a.delete_message = AsyncMock(side_effect=_del_side_effect)
+        providers = [{"slug": "p", "name": "P", "models": [f"m-{i}" for i in range(15)], "is_current": False}]
+        a._model_picker_state["user:42"] = _picker_state(
+            provider_msg_id="", model_msg_id="mid-page-1", providers=providers,
+            selected_provider="p", model_page=0, model_total_pages=2,
+        )
+
+        await a._on_callback(_callback("model:page:p:1", mid="mid-page-1"))
+        assert events == ["post", "delete:mid-page-1"]
+        assert a._model_picker_state["user:42"]["model_msg_id"] == "mid-page-2"
+        assert a._model_picker_state["user:42"]["model_page"] == 1
+
+    @pytest.mark.asyncio
+    async def test_pck_003_double_failure_preserves_existing_picker_and_state(self):
+        """PCK-003 / PICKER-01: if both edit and send fail, old picker is not deleted and state rolls back."""
+        a = self._make_adapter()
+        a._http_client.put = AsyncMock(side_effect=RuntimeError("edit refused"))
+        a._http_client.post = AsyncMock(side_effect=RuntimeError("network down"))
+        a.delete_message = AsyncMock(return_value=MagicMock(success=True))
+        providers = [{"slug": "p", "name": "P", "models": [f"m-{i}" for i in range(15)], "is_current": False}]
+        a._model_picker_state["user:42"] = _picker_state(
+            provider_msg_id="", model_msg_id="mid-page-1", providers=providers,
+            selected_provider="p", model_page=0, model_total_pages=2,
+        )
+
+        await a._on_callback(_callback("model:page:p:1", mid="mid-page-1"))
+        a.delete_message.assert_not_called()
+        assert a._model_picker_state["user:42"]["model_msg_id"] == "mid-page-1"
+        assert a._model_picker_state["user:42"]["model_page"] == 0
 
 
 class TestModelPickerIsolation:
@@ -398,6 +449,7 @@ class TestModelPickerIsolation:
         mock_resp.status_code = 200
         mock_resp.json.return_value = {"message": {"body": {"mid": "mid-new-models"}}}
         a._http_client.post = AsyncMock(return_value=mock_resp)
+        a._http_client.put = AsyncMock(return_value=MagicMock(status_code=200, json=MagicMock(return_value={"success": True})))
         a.send = AsyncMock()
         a.delete_message = AsyncMock(return_value=MagicMock(success=True))
         return a
@@ -471,10 +523,11 @@ class TestModelPickerIsolation:
         )
 
         await a._on_callback(_callback("model:provider:deepseek", user_id=42, mid="mid-old", chat_id=777))
+        a._http_client.put.assert_not_called()
         a._http_client.post.assert_not_called()  # stale tap ignored
 
         await a._on_callback(_callback("model:provider:deepseek", user_id=42, mid="mid-new", chat_id=777))
-        a._http_client.post.assert_called_once()  # live message still works
+        a._http_client.put.assert_called_once()  # live message still works
 
     @pytest.mark.asyncio
     async def test_stale_pick_after_model_list_replaced(self):
@@ -551,7 +604,7 @@ class TestModelPickerIsolation:
         )
 
         await a._on_callback(_callback("model:provider:deepseek", user_id=42, mid="mid-001"))
-        a._http_client.post.assert_called_once()
+        a._http_client.put.assert_called_once()
         assert a._model_picker_state["user:42"]["updated_at"] > stale_at
 
     @pytest.mark.asyncio

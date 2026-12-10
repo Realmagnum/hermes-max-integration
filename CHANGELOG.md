@@ -4,6 +4,7 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [2.12.0] — 2026-11-29
 
+- **In-place picker editing & safe fallback (`PCK-001–004`, closes `PICKER-01`):** `/model` pagination, provider/back transitions, and `/sessions` refresh now edit the existing interactive message in place (`PUT /messages` with updated `inline_keyboard`), falling back to send-before-delete with state rollback so a failed transition never destroys an active picker. [PCK-001–004](docs/specs/20261210-picker-edit-pagination.md).
 - **Bot command menu (`/context`):** registered `/context` in MAX slash commands (`PATCH /me/commands`, 23/32 total) and updated the README command list.
 - **Full tail replay on `/sessions` switch (`MAX_SESSIONS_RESUME_FULL_TAIL`, default on):** after selecting a session button and posting the short confirmation card, the adapter sends the last 2 non-empty `user`/`assistant` messages in full as separate messages (chunked `<= 3600` chars, `voice_after_text=False`). [SRT-001–005](docs/specs/20261210-sessions-resume-full-tail.md).
 - **Interactive Chromium setup hint (`OLY-006`):** `after-install*.md` and `plugin.yaml` document `hermes pm install chromium` for CDP tables/cards; `hermes gateway setup` now defaults PNG table rendering (`MAX_TABLE_AS_IMAGE`) and missing-Chromium download to enabled (`Yes`), running `hermes pm install chromium` on confirmation and falling back cleanly to Pillow otherwise. [OLY-006](docs/specs/20261210-hermes-v1-olympus-compat.md).

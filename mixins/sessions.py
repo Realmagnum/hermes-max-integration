@@ -234,14 +234,22 @@ class SessionsMixin(MaxBaseMixin):
     async def _post_session_picker(
         self, chat_id: str, user_id: str, rows: list[dict], search: str | None,
         include_all: bool = False, limit: int | None = None,
+        *, edit_message_id: str = "",
     ) -> dict | None:
         interaction_id = uuid.uuid4().hex[:12]
         limit = self._sessions_limit if limit is None else limit
         rows = rows[:limit]
         body, keyboard = self._session_picker_card(rows, search, interaction_id, include_all=include_all, limit=limit)
-        result = await self._post_interactive(chat_id, body, keyboard)
-        if not result.success or not result.message_id:
-            await self.send(chat_id, body)
+        result = None
+        edited = False
+        if edit_message_id:
+            result = await self._edit_interactive(chat_id, edit_message_id, body, keyboard)
+            edited = bool(result.success and result.message_id)
+        if not edited:
+            result = await self._post_interactive(chat_id, body, keyboard)
+        if not result or not result.success or not result.message_id:
+            if not edit_message_id:
+                await self.send(chat_id, body)
             return None
         record = self._register_interaction(
             "session", interaction_id,
@@ -252,6 +260,8 @@ class SessionsMixin(MaxBaseMixin):
         record["limit"] = limit
         record["search"] = search
         record["include_all"] = include_all or bool(search)
+        if edit_message_id and not edited and result.message_id != edit_message_id:
+            await self._remove_picker_message(chat_id, edit_message_id, "🔄 Обновлено")
         return record
 
     async def _handle_session_callback(
@@ -296,12 +306,26 @@ class SessionsMixin(MaxBaseMixin):
                 await self._remove_picker_message(scoped_chat, message_id, "⚠️ Не удалось обновить список сессий.")
                 await self.send(scoped_chat, "⚠️ Не удалось обновить список сессий. Повторите /sessions.")
                 return None
-            await self._remove_picker_message(scoped_chat, message_id, "🔄 Обновление…")
             if fresh:
-                await self._post_session_picker(scoped_chat, user_id, fresh, search,
-                                                include_all=bool(record.get("include_all")),
-                                                limit=record.get("limit", self._sessions_limit))
+                updated = await self._post_session_picker(
+                    scoped_chat, user_id, fresh, search,
+                    include_all=bool(record.get("include_all")),
+                    limit=record.get("limit", self._sessions_limit),
+                    edit_message_id=message_id,
+                )
+                if updated is None:
+                    # Restore previous interaction record so the existing picker stays usable.
+                    restored = self._register_interaction(
+                        "session", interaction_id,
+                        owner_user_id=str(user_id), chat_id=scoped_chat, message_id=message_id,
+                        ttl=PICKER_TTL_SECONDS,
+                    )
+                    restored["rows"] = record.get("rows") or []
+                    restored["limit"] = record.get("limit", self._sessions_limit)
+                    restored["search"] = search
+                    restored["include_all"] = bool(record.get("include_all"))
             else:
+                await self._remove_picker_message(scoped_chat, message_id, "📭 Сессии не найдены")
                 await self.send(scoped_chat, "📭 **Сессии не найдены**")
             return None
 

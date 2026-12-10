@@ -166,6 +166,39 @@ class ButtonsMixin(MaxBaseMixin):
             logger.error("MAX: interactive send failed: %s: %s", type(e).__name__, e)
             return SendResult(success=False, error="Interactive send failed (see logs)")
 
+    async def _edit_interactive(
+        self, chat_id: str, message_id: str, text: str, buttons: list[list[dict[str, str]]],
+    ) -> SendResult:
+        """Edit an existing interactive message in place with updated text and inline keyboard."""
+        if not self._http_client or not message_id:
+            return SendResult(success=False, error="Not connected or missing message_id")
+
+        body: dict[str, Any] = {
+            "text": text[:MAX_MESSAGE_LENGTH],
+            "format": "markdown",
+            "attachments": [{
+                "type": "inline_keyboard",
+                "payload": {"buttons": buttons},
+            }],
+        }
+        client = self._http_client
+        try:
+            client = await self._ensure_http_client()
+            resp = await client.put(
+                f"{MAX_API_BASE}/messages",
+                params={"message_id": message_id},
+                json=body,
+            )
+            resp.raise_for_status()
+            d = resp.json() if hasattr(resp, "json") else {}
+            if not isinstance(d, dict):
+                d = {}
+            return SendResult(success=True, message_id=message_id, raw_response=d)
+        except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
+            self._note_transport_failure(e, client)
+            logger.debug("MAX: interactive edit failed for %s: %s: %s", message_id, type(e).__name__, e)
+            return SendResult(success=False, error="Interactive edit failed (see logs)")
+
     async def send_buttons(
         self, chat_id: str, text: str,
         buttons: list[dict[str, str]],

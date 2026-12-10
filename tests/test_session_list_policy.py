@@ -186,3 +186,30 @@ async def test_refresh_error_is_distinct_from_empty_result():
     await a._handle_session_callback(f"session:{iid}:refresh", "42", "user:42", "picker")
     assert "⚠️" in a.send.await_args.args[1]
     assert not a._session_picker_state
+
+
+@pytest.mark.asyncio
+async def test_pck_004_refresh_edits_in_place_and_preserves_picker_on_double_failure():
+    a = make_adapter()
+    a._post_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-1"))
+    a._edit_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-1"))
+    a.delete_message = AsyncMock(return_value=SendResult(success=True))
+    rows = [{"id": "s1", "source": "max", "title": "First"}]
+    await a._post_session_picker("user:42", "42", rows, None)
+    iid1 = next(iter(a._session_picker_state))
+
+    a._query_sessions = lambda *args, **kwargs: [{"id": "s2", "source": "max", "title": "Updated"}]
+    await a._handle_session_callback(f"session:{iid1}:refresh", "42", "user:42", "picker-1")
+    a._edit_interactive.assert_awaited_once()
+    a.delete_message.assert_not_awaited()
+    iid2 = next(iter(a._session_picker_state))
+    assert iid2 != iid1
+    assert a._session_picker_state[iid2]["message_id"] == "picker-1"
+
+    # Double failure (both edit and post fail) keeps picker alive and bound
+    a._edit_interactive = AsyncMock(return_value=SendResult(success=False, error="fail"))
+    a._post_interactive = AsyncMock(return_value=SendResult(success=False, error="fail"))
+    await a._handle_session_callback(f"session:{iid2}:refresh", "42", "user:42", "picker-1")
+    a.delete_message.assert_not_awaited()
+    assert iid2 in a._session_picker_state
+    assert a._session_picker_state[iid2]["message_id"] == "picker-1"
