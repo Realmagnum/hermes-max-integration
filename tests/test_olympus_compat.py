@@ -140,3 +140,75 @@ async def test_hot_reload_disconnect_cancels_pending_voice_tasks(make_adapter):
     assert inst._running is False
     inst._shutdown_transport.assert_awaited_once()
     inst._mark_disconnected.assert_called_once()
+
+
+def _run_interactive_setup(monkeypatch, *, yes_no_answers, chromium_path, hermes_bin="/usr/bin/hermes", rc=0):
+    import shutil
+    import subprocess
+    import sys
+    import types
+
+    from max.mixins import table_cdp
+
+    saved: dict[str, str] = {}
+    prompt_defaults: list[tuple[str, bool]] = []
+    ran: list[list[str]] = []
+    answers = iter(yes_no_answers)
+    text_answers = iter(["tok-123", "0.0.0.0", "8646", "/max/webhook", "12345"])
+
+    fake_setup = types.ModuleType("hermes_cli.setup")
+    fake_setup.get_env_value = lambda name: saved.get(name, "")
+    fake_setup.save_env_value = lambda name, val: saved.__setitem__(name, val)
+    fake_setup.print_header = lambda *_a, **_kw: None
+    fake_setup.print_info = lambda *_a, **_kw: None
+    fake_setup.print_success = lambda *_a, **_kw: None
+    fake_setup.print_warning = lambda *_a, **_kw: None
+    fake_setup.prompt = lambda _msg, default="", **_kw: next(text_answers, default)
+
+    def _prompt_yes_no(msg, default=False):
+        prompt_defaults.append((msg, default))
+        return next(answers, default)
+
+    fake_setup.prompt_yes_no = _prompt_yes_no
+
+    monkeypatch.setitem(sys.modules, "hermes_cli.setup", fake_setup)
+    monkeypatch.setattr(table_cdp, "_resolve_browser", lambda: chromium_path)
+    monkeypatch.setattr(shutil, "which", lambda name: hermes_bin if name == "hermes" else None)
+
+    def _fake_run(cmd, check=False):
+        ran.append(list(cmd))
+        return types.SimpleNamespace(returncode=rc)
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    adapter.interactive_setup()
+    return saved, prompt_defaults, ran
+
+
+def test_interactive_setup_defaults_tables_and_chromium_download_on(monkeypatch):
+    # webhook_secret=False, allow_all=False, enable_tables=True, download_chromium=True
+    saved, defaults, ran = _run_interactive_setup(
+        monkeypatch, yes_no_answers=[False, False, True, True], chromium_path=None,
+    )
+    assert saved["MAX_TABLE_AS_IMAGE"] == "true"
+    table_prompts = [d for msg, d in defaults if "MAX_TABLE_AS_IMAGE" in msg]
+    chromium_prompts = [d for msg, d in defaults if "hermes pm install chromium" in msg]
+    assert table_prompts == [True]
+    assert chromium_prompts == [True]
+    assert ran == [["/usr/bin/hermes", "pm", "install", "chromium"]]
+
+
+def test_interactive_setup_skips_chromium_download_when_already_installed(monkeypatch):
+    saved, defaults, ran = _run_interactive_setup(
+        monkeypatch, yes_no_answers=[False, False, True], chromium_path="/usr/bin/chromium",
+    )
+    assert saved["MAX_TABLE_AS_IMAGE"] == "true"
+    assert not [msg for msg, _ in defaults if "hermes pm install chromium" in msg]
+    assert ran == []
+
+
+def test_interactive_setup_respects_user_decline_of_chromium_download(monkeypatch):
+    saved, _defaults, ran = _run_interactive_setup(
+        monkeypatch, yes_no_answers=[False, False, True, False], chromium_path=None,
+    )
+    assert saved["MAX_TABLE_AS_IMAGE"] == "true"
+    assert ran == []

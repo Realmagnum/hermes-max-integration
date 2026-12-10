@@ -78,7 +78,7 @@ optional_env:
     description: "Default Max delivery target for cron/send_message, e.g. user:123 or chat:456"
     prompt: "Home channel (e.g. user:123)"
   - name: MAX_TABLE_AS_IMAGE
-    description: "Render markdown tables as images (true/false, default: false)"
+    description: "Render markdown tables as images (true/false, default: false). Run 'hermes pm install chromium' for CDP tables/cards."
     prompt: "Render tables as images"
   - name: MAX_TABLE_LAYOUT
     description: "Image layout: auto (default), table, or cards"
@@ -105,7 +105,7 @@ config_schema:
     type: bool
     default: false
     required: false
-    description: "Render Markdown tables as PNG images (CDP Chromium with Pillow fallback)"
+    description: "Render Markdown tables as PNG images (CDP Chromium with Pillow fallback; run 'hermes pm install chromium' for CDP tables/cards)"
   table_layout:
     type: str
     default: "auto"

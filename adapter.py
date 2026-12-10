@@ -4333,6 +4333,43 @@ def interactive_setup() -> None:
     print_info("The button session picker is off by default; enable it and set owner IDs explicitly.")
 
     print()
+    print_info("📊 Table rendering (PNG)")
+    enable_tables = prompt_yes_no("Enable Markdown table PNG rendering (MAX_TABLE_AS_IMAGE)?", True)
+    save_env_value("MAX_TABLE_AS_IMAGE", "true" if enable_tables else "false")
+    if enable_tables:
+        from .mixins import table_cdp
+
+        if table_cdp._resolve_browser():
+            print_info("Chromium detected — CDP table and card rendering is ready.")
+        elif prompt_yes_no(
+            "Chromium is not installed. Download it now via 'hermes pm install chromium' (~200 MB)?",
+            True,
+        ):
+            import shutil
+            import subprocess
+
+            hermes_bin = shutil.which("hermes")
+            if hermes_bin:
+                proc = subprocess.run([hermes_bin, "pm", "install", "chromium"], check=False)
+                if proc.returncode == 0:
+                    print_success("Chromium installed via 'hermes pm install chromium'.")
+                else:
+                    print_warning(
+                        f"'hermes pm install chromium' exited with code {proc.returncode}; "
+                        "Pillow fallback will be used until Chromium is installed."
+                    )
+            else:
+                print_warning(
+                    "'hermes' CLI not found on PATH; run 'hermes pm install chromium' manually. "
+                    "Pillow fallback will be used meanwhile."
+                )
+        else:
+            print_info(
+                "Skipped Chromium download; Pillow fallback will be used. "
+                "You can install it later with: hermes pm install chromium"
+            )
+
+    print()
     print_info("🎤 Voice messages")
     print_info("Transcription is handled by the Hermes core STT pipeline (config.yaml → stt); no plugin setting needed.")
 
