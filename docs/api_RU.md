@@ -305,8 +305,8 @@ curl -X DELETE "https://platform-api2.max.ru/messages?message_id=mid-abc123" \
 
 ### Register Commands
 
-The plugin automatically registers 20 commands via `PATCH /me/commands` on
-startup.
+Плагин автоматически регистрирует 23 команды через `PATCH /me/commands` при
+запуске.
 
 **Check registered commands:**
 

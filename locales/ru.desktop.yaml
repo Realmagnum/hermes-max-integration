@@ -46,7 +46,7 @@ messaging.fieldCopy.MAX_CROSS_SESSION.help: "Включить список MAX-�
 messaging.fieldCopy.MAX_CROSS_SESSION.placeholder: "false"
 
 messaging.fieldCopy.MAX_EDIT_THROTTLE.label: "Интервал стриминга сообщений"
-messaging.fieldCopy.MAX_EDIT_THROTTLE.help: "Минимальный интервал между промежутковными правками сообщений в секундах (по умолчанию 0.2)."
+messaging.fieldCopy.MAX_EDIT_THROTTLE.help: "Минимальный интервал между промежуточными правками сообщений в секундах (по умолчанию 0.2)."
 messaging.fieldCopy.MAX_EDIT_THROTTLE.placeholder: "0.2"
 
 messaging.fieldCopy.MAX_SESSIONS_LIMIT.label: "Количество сессий"

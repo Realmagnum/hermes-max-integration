@@ -6,7 +6,7 @@ Minimum supported Core: **>=0.21.4**. Minimum supported Python: **>=3.12** (veri
 
 The current suite collects **1691 tests**; `python scripts/check-doc-claims.py` verifies this count. Collection is not a test pass and does not refresh historical candidate evidence.
 
-MAX agent replies containing only MEDIA markers receive the first filename through the public Core output hook before delivery. Direct attachment sends also use a filename, or `File` when unavailable; authored captions are preserved. See [caption contracts](specs/20261013-media-caption.md). Direct `hermes send` and cron paths without that hook still need text, for example `report.pdf MEDIA:/path/report.pdf`.
+MAX agent replies containing only MEDIA markers receive the first filename through the public Core output hook before delivery. Direct attachment sends also use a filename, or `File` when unavailable; authored captions are preserved. See [caption contracts](specs/20261013-media-caption.md). Direct `hermes send -t max "MEDIA:/path/report.pdf"` and cron delivery work out of the box via `StandaloneSendPolicy` on current Core; only legacy Core `0.21.4` without `StandaloneSendPolicy` still requires accompanying text (`report.pdf MEDIA:/path/report.pdf`).
 
 ## Owner session picker after installation
 

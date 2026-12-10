@@ -27,13 +27,13 @@
 | 💬 | **Streaming replies** | Progressive edits, typing indicators and long-message chunking |
 | 🔘 | **Interactive controls** | Model picker, command approvals and clarify choices, including Other |
 | 📎 | **Native attachments** | Images, video, audio and documents; file-only agent replies gain a filename caption |
-| 🎤 | **Voice messages** | Downloaded and passed to Hermes Core STT; transcription is configured in Core |
+| 🎤 | **Voice messages** | Downloaded for Hermes Core STT; optional background voice-after-text (`MAX_VOICE_AFTER_TEXT`) |
 | 📊 | **Readable tables** | Optional Markdown → PNG via isolated Chromium/CDP, with a Pillow fallback |
 | 📡 | **Two transports** | Long polling by default, or HTTPS webhook with secret validation |
 | 🔒 | **Access controls** | User/group allowlists and callback ownership checks |
-| 🖥️ | **Desktop companion** | MAX sessions sidebar, English default and Russian localization |
+| 🖥️ | **Desktop companion** | MAX sessions sidebar with transport/renderer status badges, EN default and RU localization |
 
-Optional cross-platform `/sessions` and `/resume` require explicit owner authorization. See [feature behavior](docs/features.md).
+Optional owner-only `/sessions` and `/resume` pickers require explicit owner authorization and replay the last 2 messages in full by default (`MAX_SESSIONS_RESUME_FULL_TAIL`). See [feature behavior](docs/features.md).
 
 ## 🚀 Quick start
 
@@ -50,7 +50,7 @@ Configuration, optional dependencies and production procedures: [setup](docs/set
 
 ## 📊 Tables that stay readable
 
-Enable `MAX_TABLE_AS_IMAGE=true` to turn Markdown tables into a shareable PNG. The CDP renderer uses a locally installed Chromium and the `websockets` Python dependency in the Hermes environment; Pillow remains the fallback. Choose `auto`, `table`, or `cards` with `MAX_TABLE_LAYOUT` (default `auto`). See [renderer setup, layout modes, and fallback](docs/features.md).
+Enable `MAX_TABLE_AS_IMAGE=true` to turn Markdown tables into a shareable PNG (offered by default in `hermes gateway setup`). The CDP renderer uses a locally installed Chromium (`hermes pm install chromium`) and the `websockets` Python dependency in the Hermes environment; Pillow remains the automatic fallback. Choose `auto`, `table`, or `cards` with `MAX_TABLE_LAYOUT` (default `auto`). See [renderer setup, layout modes, and fallback](docs/features.md).
 
 **Source table:**
 
@@ -67,13 +67,13 @@ Enable `MAX_TABLE_AS_IMAGE=true` to turn Markdown tables into a shareable PNG. T
 
 ![Table rendering example: colored status icons and aligned columns](assets/table_sample.png)
 
-Useful for task lists, monitoring summaries and reports. Rendering is optional; this image illustrates the feature, not a live monitoring result.
+Useful for task lists, monitoring summaries and reports. Rendering is optional; the image above is an illustrative sample.
 
 ## 📎 Sending a file
 
-Ask the agent to create and send a file. It returns `MEDIA:<absolute-file-path>` in its final reply; the gateway uploads the attachment. With no authored text, the plugin adds its filename, or `File` if unavailable. Live file delivery was confirmed by the user on 2026-10-14.
+Ask the agent to create and send a file. It returns `MEDIA:<absolute-file-path>` in its final reply; the gateway uploads the attachment. With no authored text, the plugin adds its filename, or `File` if unavailable.
 
-Direct `hermes send` and cron paths without the output hook still need text: `report.pdf MEDIA:/path/report.pdf`. See [caption contracts](docs/specs/20261013-media-caption.md).
+Direct `hermes send -t max "MEDIA:/path/report.pdf"` and cron delivery work out of the box via `StandaloneSendPolicy` on current Hermes Core; only legacy Core `0.21.4` without `StandaloneSendPolicy` still requires accompanying text (`report.pdf MEDIA:/path/report.pdf`). See [caption contracts](docs/specs/20261013-media-caption.md).
 
 ## ⌨️ Slash commands
 
@@ -88,7 +88,7 @@ Direct `hermes send` and cron paths without the output hook still need text: `re
 - Tokens follow the active Hermes profile; webhook and callback checks fail closed. Media downloads retain host allowlisting and SSRF protection.
 - The bundled Russian Trusted Root CA extends trust **only for MAX API/upload clients**. Attachment downloads use standard TLS trust.
 - Local media stays under `HERMES_HOME`. No plugin telemetry or self-updating code. API endpoint: `MAX_API_BASE` (`https://platform-api2.max.ru`); official media hosts: `*.max.ru`, `*.oneme.ru`.
-- The pinned CI Core dependency audit reports 14 PyJWT 2.13.0 advisories. This remains an open upstream constraint; no audit exclusions or incompatible overrides are used.
+- CI tests against minimum Core (`0.21.4`), baseline, and Hermes Agent `v1.0.0` (Olympus), runs SAST checks, and audits plugin dependencies (`[test,stt,tables]`) cleanly with zero advisories.
 
 Details: [security](docs/security.md), [dated compatibility evidence](docs/external-claims.md) and [outstanding work](BACKLOG.md). Changes since `v2.11.0` are consolidated in **v2.12.0**; see the [changelog](CHANGELOG.md).
 
