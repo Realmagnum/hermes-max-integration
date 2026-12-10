@@ -64,6 +64,11 @@ try:
 except ImportError:  # pragma: no cover — older Hermes core
     _core_base = None  # type: ignore[assignment]
 
+try:  # public by-id lookup; supported minimum Core 0.21.4 only ships the session scan
+    from tools.clarify_gateway import get_pending as _core_pending_clarify
+except ImportError:  # pragma: no cover — Core < 0.23
+    _core_pending_clarify = None  # type: ignore[assignment]
+
 # Core's send router only forwards media to a plugin's standalone sender when the platform
 # declares a StandaloneSendPolicy on `register_platform`. Two things vary by Core version:
 # the policy class may not exist, and `PlatformEntry` may not accept the `standalone_send`
@@ -3013,25 +3018,25 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             self._clarify_state.pop(clarify_id, None)
             return None
 
-        from tools.clarify_gateway import (
-            get_pending_for_session,
-            mark_awaiting_text,
-            resolve_gateway_clarify,
-        )
-        pending = get_pending_for_session(record["session_key"], include_choice_prompts=True)
-        if pending is None or pending.clarify_id != clarify_id or pending.event.is_set():
+        from tools.clarify_gateway import mark_awaiting_text, resolve_gateway_clarify
+
+        if _core_pending_clarify is not None and _core_pending_clarify(clarify_id) is None:
+            # Answered, expired or unknown in Core: retire the card without
+            # touching the live registry. The by-id lookup is public from 0.23;
+            # older supported Core has no equivalent, so there the resolve/mark
+            # return values and the unconditional cleanup below carry the guard.
             self._clarify_state.pop(clarify_id, None)
             return None
         choices = record.get("choices") or []
         if choice_idx == "other":
-            if mark_awaiting_text(clarify_id):
-                self._clarify_state.pop(clarify_id, None)
+            mark_awaiting_text(clarify_id)
+            self._clarify_state.pop(clarify_id, None)
             return None
         if not choice_idx.isdigit() or int(choice_idx) >= len(choices):
             return None
         response = str(choices[int(choice_idx)])
-        if resolve_gateway_clarify(clarify_id, response):
-            self._clarify_state.pop(clarify_id, None)
+        resolve_gateway_clarify(clarify_id, response)
+        self._clarify_state.pop(clarify_id, None)
         # Core's waiting clarify tool receives the choice; injecting a second
         # MessageEvent here would create a duplicate user turn.
         return None

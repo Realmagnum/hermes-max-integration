@@ -22,6 +22,15 @@ def test_minimum_baseline_and_current_are_independent_exact_source_fixtures():
     assert next(core["sha"] for core in cores if core["label"] == "current") == (
         WORKFLOW["env"]["CURRENT_CORE_SHA"]
     )
+    # The current Core revision pins Pillow 13 and browser-harness's Pillow
+    # 12.3.0 for Python >=3.14; only Core's own frozen uv lock resolves that
+    # pair. The older fixtures keep the pip path.
+    assert {core["label"]: core.get("installer") for core in cores} == {
+        "minimum": "pip",
+        "baseline": "pip",
+        "current": "uv",
+    }
+    assert "uv sync --frozen" in CI and "uv pip check" in CI
     assert CI.count("fetch --no-tags --depth=1 origin") == 1
     assert CI.count('test "$(git -C /tmp/hermes-core rev-parse HEAD)" =') == 1
     assert "git clone --depth 1" not in CI

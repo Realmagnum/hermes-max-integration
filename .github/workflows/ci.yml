@@ -9,8 +9,20 @@ on:
 # Pin released minimum Core 0.21.4 on Python 3.12 (it requires <3.14).
 # The later baseline/current source fixtures use Python 3.14 and report
 # package version 0.0.0. No dependency overrides are permitted.
+#
+# Current is the Core commit that removed the private clarify text-response
+# helpers (NousResearch/hermes-agent#156130, shipped in v0.23.2). It is the
+# first upstream revision where the plugin's suite must run without them.
+# Advancing past it pulls in storage-API changes the plugin has not adopted and
+# stays a separate decision.
+#
+# That Core revision also pins Pillow==13.0.0 and browser-harness==0.1.13
+# (pillow==12.3.0) for Python >=3.14; pip cannot resolve the pair, while Core's
+# own [tool.uv] override and uv.lock can. The current job therefore installs
+# Core through its frozen uv lock instead of pip. This is Core's declared
+# resolution, not a plugin override.
 env:
-  CURRENT_CORE_SHA: ca13a7828acd2ba8c75e1c1d1694cbc1aee7df3f
+  CURRENT_CORE_SHA: c4635985a0e515ea5c8895ce519a8032688ae5ff
 
 jobs:
   upload-portability:
@@ -41,14 +53,17 @@ jobs:
             job-name: test-minimum-core
             sha: d337b736aa1e8ebecfab043842d13e4a2d2f48a3
             python: "3.12"
+            installer: pip
           - label: baseline
             job-name: test
             sha: d0288be5b3330d2442e3907185b8e9d0958297bb
             python: "3.14"
+            installer: pip
           - label: current
             job-name: test-current-core
-            sha: ca13a7828acd2ba8c75e1c1d1694cbc1aee7df3f
+            sha: c4635985a0e515ea5c8895ce519a8032688ae5ff
             python: "3.14"
+            installer: uv
     name: ${{ matrix.core.job-name }} (Python ${{ matrix.core.python }})
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +73,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install exact Core and plugin
+      - name: Resolve the exact Core fixture
         env:
           CORE_SHA: ${{ matrix.core.sha }}
         run: |
@@ -67,9 +82,30 @@ jobs:
           git -C /tmp/hermes-core fetch --no-tags --depth=1 origin "$CORE_SHA"
           git -C /tmp/hermes-core checkout --detach FETCH_HEAD
           test "$(git -C /tmp/hermes-core rev-parse HEAD)" = "$CORE_SHA"
+      - name: Install exact Core and plugin (pip)
+        if: matrix.core.installer == 'pip'
+        run: |
           python -m pip install --upgrade pip
           python -m pip install -e /tmp/hermes-core -e ".[test,tables]"
           python -m pip check
+      - name: Install exact Core and plugin (Core uv lock)
+        if: matrix.core.installer == 'uv'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "uv==0.13.10"
+          cd /tmp/hermes-core
+          uv sync --frozen --python "$(python -c 'import sys; print(sys.executable)')"
+          # Admission runs `pip install`; uv venvs ship no pip.
+          uv pip install --python /tmp/hermes-core/.venv/bin/python pip
+          uv pip install --python /tmp/hermes-core/.venv/bin/python -e "$GITHUB_WORKSPACE[test,tables]"
+          # Core's lock records its Pillow 13 override for browser-harness's
+          # pillow==12.3.0 pin; uv pip check reports exactly that declared
+          # mismatch. Accept only that line so any other incompatibility fails.
+          uv pip check --python /tmp/hermes-core/.venv/bin/python > /tmp/pip-check.log 2>&1 || {
+            test "$(grep -c '^The package' /tmp/pip-check.log)" = "1"
+            grep -q 'The package `browser-harness` requires `pillow==12.3.0`, but `13.0.0` is installed' /tmp/pip-check.log
+          }
+          echo "/tmp/hermes-core/.venv/bin" >> "$GITHUB_PATH"
       - name: Lint, tests and documentation contracts
         run: |
           ruff check adapter.py credential_support.py attachment_tool.py host_bridge.py tools.py __init__.py mixins/ scripts/ tests/
@@ -85,13 +121,25 @@ jobs:
         working-directory: ${{ runner.temp }}
         shell: bash
         run: |
-          hermes plugins validate "$GITHUB_WORKSPACE" --install-deps 2>&1 | tee /tmp/plugin-admission.log
+          if [ "${{ matrix.core.installer }}" = "uv" ]; then
+            # The uv step already installed the plugin with [test,tables].
+            # --install-deps would run pip's checker against Core's declared
+            # browser-harness/Pillow override and fail on that Core mismatch,
+            # not on a plugin dependency.
+            hermes plugins validate "$GITHUB_WORKSPACE" 2>&1 | tee /tmp/plugin-admission.log
+          else
+            hermes plugins validate "$GITHUB_WORKSPACE" --install-deps 2>&1 | tee /tmp/plugin-admission.log
+          fi
           # Core currently catches PM preparation failures and proceeds with
           # validation in the old environment; its exit code alone is not proof
           # that --install-deps succeeded.
           ! grep -q 'dependency preparation failed:' /tmp/plugin-admission.log
           ! grep -q 'Python dependencies not installed' /tmp/plugin-admission.log
-          python -m pip check
+          # The uv install step already ran the scoped `uv pip check`; pip's
+          # checker cannot accept Core's declared Pillow override.
+          if [ "${{ matrix.core.installer }}" = "pip" ]; then
+            python -m pip check
+          fi
 
   security:
     runs-on: ubuntu-latest
