@@ -54,6 +54,10 @@ messaging.fieldCopy.MAX_SESSIONS_LIMIT.help: "Результатов списк�
 messaging.fieldCopy.MAX_SESSIONS_DEFAULT_ALL.label: "Все платформы по умолчанию"
 messaging.fieldCopy.MAX_SESSIONS_DEFAULT_ALL.help: "Показывать все платформы для /sessions и /resume без аргументов (true/false, по умолчанию false)."
 
+messaging.fieldCopy.MAX_SESSIONS_RESUME_FULL_TAIL.label: "Полная подгрузка 2 последних сообщений"
+messaging.fieldCopy.MAX_SESSIONS_RESUME_FULL_TAIL.help: "Отправлять 2 последних сообщения (пользователя и агента) целиком в чат после переключения сессии в /sessions (true/false, по умолчанию true)."
+messaging.fieldCopy.MAX_SESSIONS_RESUME_FULL_TAIL.placeholder: "true"
+
 messaging.fieldCopy.MAX_CROSS_SESSION_USERS.label: "Владельцы списка сессий"
 messaging.fieldCopy.MAX_CROSS_SESSION_USERS.help: "MAX ID владельцев через запятую. Для открытого бота обязательны явные владельцы; остальные пользователи сохраняют команды Core."
 

@@ -62,12 +62,15 @@ async def test_cancel_stalled_read_returns_and_late_cleanup(tmp_path, monkeypatc
     admitted = stream.check_upload(str(path), 'file')
     entered, release, closed = threading.Event(), threading.Event(), threading.Event()
     real_read, real_close = os.read, os.close
+    target_fds: set[int] = set()
     def read(fd, n):
+        target_fds.add(fd)
         entered.set()
         release.wait(2)
         return real_read(fd, n)
     def close(fd):
-        closed.set()
+        if fd in target_fds:
+            closed.set()
         return real_close(fd)
     monkeypatch.setattr(stream.os, 'read', read)
     monkeypatch.setattr(stream.os, 'close', close)

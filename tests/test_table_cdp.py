@@ -60,7 +60,7 @@ def test_minimum_core_uses_legacy_browser_override(monkeypatch, tmp_path):
     package = types.ModuleType("hermes_cli")
     package.__path__ = []
     monkeypatch.setitem(sys.modules, "hermes_cli", package)
-    monkeypatch.delitem(sys.modules, "hermes_cli.browser_runtime", raising=False)
+    monkeypatch.setitem(sys.modules, "hermes_cli.browser_runtime", None)
     browser = tmp_path / "chromium"
     browser.write_text("stub")
     browser.chmod(0o755)

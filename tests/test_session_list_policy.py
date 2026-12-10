@@ -84,7 +84,7 @@ async def test_command_prefixes_are_not_intercepted(text):
 def test_max_filter_precedes_limit_in_real_database(tmp_path, monkeypatch):
     import hermes_state
 
-    db = hermes_state.SessionDB(db_path=tmp_path / "sessions.db")
+    db = hermes_state.SessionDB(db_path=tmp_path / "state.db")
     try:
         for i in range(10):
             db.create_session(f"max-{i}", source="max")
@@ -95,7 +95,7 @@ def test_max_filter_precedes_limit_in_real_database(tmp_path, monkeypatch):
         db.create_session("archived-max", source="max")
         db.set_session_archived("archived-max", True)
         real_db = hermes_state.SessionDB
-        monkeypatch.setattr(hermes_state, "SessionDB", lambda: real_db(db_path=tmp_path / "sessions.db"))
+        monkeypatch.setattr(hermes_state, "SessionDB", lambda: real_db(db_path=tmp_path / "state.db"))
         a = make_adapter()
         rows = a._query_sessions(None, include_all=False, limit=10)
         assert len(rows) == 10 and {r["source"] for r in rows} == {"max"}

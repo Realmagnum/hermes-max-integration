@@ -54,6 +54,10 @@ messaging.fieldCopy.MAX_SESSIONS_LIMIT.help: "List/search results: integer 1–2
 messaging.fieldCopy.MAX_SESSIONS_DEFAULT_ALL.label: "All platforms by default"
 messaging.fieldCopy.MAX_SESSIONS_DEFAULT_ALL.help: "Show all platforms for /sessions and no-argument /resume (true/false, default false)."
 
+messaging.fieldCopy.MAX_SESSIONS_RESUME_FULL_TAIL.label: "Replay last 2 messages on session switch"
+messaging.fieldCopy.MAX_SESSIONS_RESUME_FULL_TAIL.help: "Send the last 2 non-empty user/assistant messages in full after switching sessions via /sessions (true/false, default true)."
+messaging.fieldCopy.MAX_SESSIONS_RESUME_FULL_TAIL.placeholder: "true"
+
 messaging.fieldCopy.MAX_CROSS_SESSION_USERS.label: "Session picker owners"
 messaging.fieldCopy.MAX_CROSS_SESSION_USERS.help: "Comma-separated owner MAX IDs. With an open bot, explicit owners are mandatory; other users retain Core commands."
 

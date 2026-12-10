@@ -99,6 +99,7 @@ async def test_real_loader_replacement_preserves_cached_gateway_admission(tmp_pa
         runner = SimpleNamespace(
             _delivery_adapter_for=lambda source: adapter,
             _get_guild_id=lambda event: None,
+            _voice_call_guild_for=lambda event, source, adapter: None,
             _reply_anchor_for_event=lambda event: None,
             _thread_metadata_for_source=lambda source, anchor: {},
         )
