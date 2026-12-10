@@ -1,6 +1,5 @@
 messaging.platformIntro.max: >-
-  Шлюз-адаптер для мессенджера MAX (max.ru) с поддержкой Long Polling и Webhook.
-  Репозиторий проекта: https://github.com/Realmagnum/hermes-max-integration
+  Подключает агента Hermes к мессенджеру MAX (max.ru): потоковые ответы, голосовые сообщения, файлы, интерактивные кнопки и таблицы PNG. Поддерживает Long Polling и HTTPS Webhook. Документация и исходный код: https://github.com/Realmagnum/hermes-max-integration
 
 messaging.fieldCopy.MAX_BOT_TOKEN.label: "Токен бота MAX"
 messaging.fieldCopy.MAX_BOT_TOKEN.help: "Токен из MAX для Бизнеса: Чат-боты → Настройки → Настроить → Токен."

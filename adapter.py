@@ -4027,7 +4027,7 @@ def register(ctx) -> None:
         validate_config=validate_config,
         is_connected=is_connected,
         required_env=["MAX_BOT_TOKEN"],
-        install_hint="pip install aiohttp httpx",
+        install_hint="MAX messenger (max.ru) · Long Polling & Webhook",
         setup_fn=interactive_setup,
         env_enablement_fn=_env_enablement,
         apply_yaml_config_fn=_apply_yaml_config,

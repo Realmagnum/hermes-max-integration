@@ -1,6 +1,5 @@
 messaging.platformIntro.max: >-
-  MAX messenger (max.ru) gateway adapter for Hermes Agent with cross-platform session management.
-  Project repository: https://github.com/Realmagnum/hermes-max-integration
+  Connects Hermes Agent to MAX messenger (max.ru): streaming replies, voice messages, native files, interactive buttons, and PNG tables. Supports Long Polling and HTTPS Webhook. Documentation and source: https://github.com/Realmagnum/hermes-max-integration
 
 messaging.fieldCopy.MAX_BOT_TOKEN.label: "Max Bot Token"
 messaging.fieldCopy.MAX_BOT_TOKEN.help: "Bot token from MAX for Partners: Chat-bots → Advanced settings → Configure → Token."

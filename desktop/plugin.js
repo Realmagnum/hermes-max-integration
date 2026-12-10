@@ -363,9 +363,19 @@ function MaxSessionsView() {
                       }) : null
                     ]
                   }),
-                  jsx('span', {
-                    className: 'text-xs text-muted-foreground',
-                    children: t('subtitle')
+                  jsxs('div', {
+                    className: 'flex items-center gap-2 text-xs text-muted-foreground',
+                    children: [
+                      jsx('span', { children: t('subtitle') }),
+                      jsx('span', { className: 'text-muted-foreground/40', children: '·' }),
+                      jsx('a', {
+                        href: 'https://github.com/Realmagnum/hermes-max-integration',
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        className: 'text-primary/90 hover:text-primary hover:underline transition-colors',
+                        children: 'GitHub ↗'
+                      })
+                    ]
                   })
                 ]
               })
@@ -442,35 +452,35 @@ function MaxSessionsView() {
                 return jsxs('div', {
                   key: s.id,
                   onClick: () => handleOpenSession(s.id),
-                  className: 'group flex items-center justify-between gap-4 px-4 py-3 hover:bg-muted/40 cursor-pointer transition-colors',
+                  className: 'group flex items-center justify-between gap-3 px-3.5 py-2 hover:bg-muted/50 cursor-pointer transition-colors',
                   children: [
                     // Left: Icon + Title + Snippet + Profile
                     jsxs('div', {
-                      className: 'flex items-start gap-3 min-w-0 flex-1',
+                      className: 'flex items-center gap-2.5 min-w-0 flex-1',
                       children: [
                         jsx('div', {
-                          className: 'mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md bg-muted/60 text-muted-foreground group-hover:bg-primary/10 group-hover:text-primary transition-colors',
-                          children: jsx(Codicon, { name: 'comment', className: 'text-sm' })
+                          className: 'flex size-6 shrink-0 items-center justify-center rounded-md bg-muted/50 text-muted-foreground group-hover:bg-primary/15 group-hover:text-primary transition-colors',
+                          children: jsx(Codicon, { name: 'comment', className: 'text-xs' })
                         }),
                         jsxs('div', {
-                          className: 'flex flex-col min-w-0 flex-1 gap-1',
+                          className: 'flex flex-col min-w-0 flex-1 gap-0.5',
                           children: [
                             jsxs('div', {
                               className: 'flex items-center gap-2 min-w-0',
                               children: [
                                 jsx('span', {
-                                  className: 'font-medium text-xs text-foreground group-hover:text-primary truncate transition-colors',
+                                  className: 'text-[13px] font-normal text-foreground/90 group-hover:text-foreground truncate transition-colors',
                                   children: title
                                 }),
                                 s.profile && s.profile !== 'default' ? jsx(Badge, {
                                   variant: 'outline',
-                                  className: 'text-[10px] px-1.5 py-0 h-4 font-normal text-muted-foreground',
+                                  className: 'text-[11px] px-1.5 py-0 h-4 font-normal text-muted-foreground group-hover:text-foreground transition-colors',
                                   children: s.profile
                                 }) : null
                               ]
                             }),
                             snippet ? jsx('p', {
-                              className: 'text-[11px] text-muted-foreground/80 line-clamp-1 break-all leading-relaxed',
+                              className: 'text-xs text-muted-foreground/80 group-hover:text-foreground/90 line-clamp-1 break-all leading-snug transition-colors',
                               children: snippet
                             }) : null
                           ]
@@ -478,43 +488,43 @@ function MaxSessionsView() {
                       ]
                     }),
 
-                    // Right: Metrics (Tokens, Messages, DateTime) with fixed alignment
+                    // Right: Metrics (Tokens, Messages, inline Date + aligned Time)
                     jsxs('div', {
-                      className: 'flex shrink-0 items-center gap-6 text-right tabular-nums',
+                      className: 'flex shrink-0 items-center gap-4 text-right tabular-nums text-xs',
                       children: [
-                        // Tokens & Messages pill group
+                        // Tokens & Messages group
                         jsxs('div', {
-                          className: 'flex items-center gap-2',
+                          className: 'flex items-center gap-2.5',
                           children: [
                             totalTokens > 0 ? jsxs('div', {
-                              className: 'flex items-center gap-1 text-[11px] text-muted-foreground/90 font-mono bg-muted/40 px-2 py-0.5 rounded border border-border/40',
+                              className: 'flex items-center gap-1 text-xs text-muted-foreground group-hover:text-foreground bg-muted/40 px-2 py-0.5 rounded border border-border/40 transition-colors',
                               title: t('tokenDetails', s.input_tokens || 0, s.output_tokens || 0),
                               children: [
-                                jsx(Codicon, { name: 'symbol-numeric', className: 'text-[10px] text-muted-foreground/60' }),
+                                jsx(Codicon, { name: 'symbol-numeric', className: 'text-[11px] text-muted-foreground/70 group-hover:text-foreground transition-colors' }),
                                 t('tokens', compactNumber(totalTokens))
                               ]
                             }) : null,
                             s.message_count ? jsxs('div', {
-                              className: 'flex items-center gap-1 text-[11px] text-muted-foreground/70 font-mono px-1.5 py-0.5',
+                              className: 'flex items-center gap-1 text-xs text-muted-foreground group-hover:text-foreground transition-colors whitespace-nowrap',
                               title: t('messageCount'),
                               children: [
-                                jsx(Codicon, { name: 'mail', className: 'text-[10px] text-muted-foreground/50' }),
+                                jsx(Codicon, { name: 'mail', className: 'text-[11px] text-muted-foreground/70 group-hover:text-foreground transition-colors' }),
                                 t('messages', s.message_count)
                               ]
                             }) : null
                           ]
                         }),
 
-                        // Date & Time block with fixed width and clean layout
+                        // Inline Date + aligned Time
                         jsxs('div', {
-                          className: 'flex flex-col items-end justify-center w-24 text-[11px] leading-tight',
+                          className: 'flex items-center justify-end gap-2 text-xs whitespace-nowrap',
                           children: [
                             jsx('span', {
-                              className: 'font-medium text-foreground/80 whitespace-nowrap',
+                              className: 'text-muted-foreground group-hover:text-foreground transition-colors',
                               children: date
                             }),
                             time ? jsx('span', {
-                              className: 'text-[10px] text-muted-foreground/60 font-mono mt-0.5 whitespace-nowrap',
+                              className: 'w-11 text-right text-muted-foreground/80 group-hover:text-foreground transition-colors',
                               children: time
                             }) : null
                           ]
@@ -523,7 +533,7 @@ function MaxSessionsView() {
                         // Arrow action icon
                         jsx(Codicon, {
                           name: 'chevron-right',
-                          className: 'text-muted-foreground/30 text-xs transition-transform group-hover:translate-x-0.5 group-hover:text-foreground/80'
+                          className: 'text-muted-foreground/40 text-xs transition-all group-hover:translate-x-0.5 group-hover:text-foreground'
                         })
                       ]
                     })
