@@ -2,7 +2,7 @@
 
 All notable changes to the hermes-max-integration plugin.
 
-## [2.12.0] — 2026-11-29
+## [2.12.0] — 2026-12-11
 
 - **Media recipient follow-up (URL images, batch images, buttons):** unified `send_image` (URL), `send_multiple_images`, and `_post_interactive` / `send_buttons` onto `MaxBaseMixin._resolve_recipient_params` so bare negative group IDs route to `chat_id` and known bare DM chat IDs resolve to `user_id`, with production-path tests in `tests/test_media_recipient_routing.py`.
 - **Adapter modularization (`MOD-001–003`):** extracted the interactive `/model` picker flow (~430 lines) from `adapter.py` into `mixins/models.py` (`ModelPickerMixin`) with full backward compatibility. [MOD-001–003](docs/specs/20261210-adapter-model-picker-mixin.md).

@@ -2,7 +2,7 @@
 
 Значимые изменения плагина hermes-max-integration.
 
-## [2.12.0] — 2026-11-29
+## [2.12.0] — 2026-12-11
 
 - **Получатели вложений — продолжение (URL-картинки, батч-картинки, кнопки):** `send_image` (URL), `send_multiple_images` и `_post_interactive` / `send_buttons` переведены на единый `MaxBaseMixin._resolve_recipient_params` (отрицательные ID без префикса идут в `chat_id`, известные DM chat ID преобразуются в `user_id`), добавлены тесты в `tests/test_media_recipient_routing.py`.
 - **Модуляризация адаптера (`MOD-001–003`):** интерактивный `/model` picker (~430 строк) вынесен из `adapter.py` в `mixins/models.py` (`ModelPickerMixin`) с полным сохранением совместимости. [MOD-001–003](docs/specs/20261210-adapter-model-picker-mixin_RU.md).
