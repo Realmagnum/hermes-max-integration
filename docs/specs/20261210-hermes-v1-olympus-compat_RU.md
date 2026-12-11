@@ -20,3 +20,8 @@
 - Живое подтверждение (2026-12-10): пользователь подтвердил работу `max-platform` на Hermes Agent v1.0.0 на сервере `srv-test`.
 - Статический аудит импортов против `NousResearch/hermes-agent@v1.0.0` (`hermes_cli/data/plugin_api.json`): 36 публичных импортов, 19 предупреждений о приватных импортах; модуль `tools/tts_text_normalize.py` удалён в v1.0.0 и уже закрыт fallback'ом в `adapter.py`.
 - Автоматические цели проверки: `pytest tests/test_olympus_compat.py tests/test_table_cdp.py tests/test_ci_pinned_core.py`, `node tests/desktop_locale_harness.cjs`, `ruff check` и все четыре скрипта проверки документации.
+
+## Постадаптационный аудит (2026-12-11)
+
+- **Оценка `ctx.post_card`:** в `hermes_cli/plugins_context.py` на Hermes `v1.0.0` (`2e0157dd93`) метод `ctx.post_card` отсутствует; read-only диагностика в Desktop обслуживается через `ctx.register_rpc("status", _plugin_status_rpc)` (`OLY-005`, `DSP-001–003`).
+- **Аудит `[PRIVATE]`-импортов Core:** `agent.redact` в плагине не используется; `StandaloneSendPolicy` и `tools.tts_text_normalize._strip_markdown_for_tts` защищены `try/except ImportError`-фоллбэками для Core `0.21.4`..`v1.0.0`; `hermes_cli.setup` импортируется лениво внутри `interactive_setup()`. Незащищённых приватных импортов на runtime-пути нет.

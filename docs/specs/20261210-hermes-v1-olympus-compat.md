@@ -20,3 +20,8 @@ Assumptions / dependencies: `ctx.register_rpc` is available on Hermes v1.0.0+ an
 - Live report (2026-12-10): user confirmed `max-platform` runs on Hermes Agent v1.0.0 on `srv-test`.
 - Static import audit against `NousResearch/hermes-agent@v1.0.0` (`hermes_cli/data/plugin_api.json`): 36 public imports, 19 private-import warnings; `tools/tts_text_normalize.py` was removed in v1.0.0 and is already guarded by `adapter.py`'s fallback.
 - Automated verification targets: `pytest tests/test_olympus_compat.py tests/test_table_cdp.py tests/test_ci_pinned_core.py`, `node tests/desktop_locale_harness.cjs`, `ruff check`, and all four documentation verification scripts.
+
+## Post-adoption audit (2026-12-11)
+
+- **`ctx.post_card` evaluation:** `hermes_cli/plugins_context.py` on Hermes `v1.0.0` (`2e0157dd93`) does not expose `ctx.post_card`; read-only Desktop diagnostics remain served via `ctx.register_rpc("status", _plugin_status_rpc)` (`OLY-005`, `DSP-001–003`).
+- **Private Core imports audit:** `agent.redact` is not used in the plugin; `StandaloneSendPolicy` and `tools.tts_text_normalize._strip_markdown_for_tts` are guarded with `try/except ImportError` fallbacks for Core `0.21.4`..`v1.0.0`; `hermes_cli.setup` is imported lazily inside `interactive_setup()`. No incompatible private imports remain on the runtime path.
