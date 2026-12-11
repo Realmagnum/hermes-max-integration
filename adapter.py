@@ -3260,10 +3260,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             await self.send_action(chat_id, "sending_photo")
         except Exception:  # noqa: BLE001, S110 — cosmetic action failure must not add log noise.
             pass
-        parts = chat_id.split(":", 1)
-        target_type = parts[0] if len(parts) > 1 else "user"
-        target_id = parts[1] if len(parts) > 1 else chat_id
-        params = {"chat_id": target_id} if target_type == "chat" else {"user_id": target_id}
+        params = self._resolve_recipient_params(chat_id)
         body: dict[str, Any] = {
             "text": caption or "",
             "attachments": [{"type": "image", "payload": {"url": image_url}}],
@@ -3337,10 +3334,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     else:
                         return await self._send_multiple_images_fallback(chat_id, images, reply_to=None, metadata=metadata, diagnostics=diagnostics)
 
-            parts = chat_id.split(":", 1)
-            target_type = parts[0] if len(parts) > 1 else "user"
-            target_id = parts[1] if len(parts) > 1 else chat_id
-            params = {"chat_id": target_id} if target_type == "chat" else {"user_id": target_id}
+            params = self._resolve_recipient_params(chat_id)
             body: dict[str, Any] = {
                 "text": " ".join(c for c in captions if c).strip() or "📷",
                 "attachments": [{"type": "image", "payload": {"token": t}} for t in tokens],

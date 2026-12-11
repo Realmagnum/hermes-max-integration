@@ -130,10 +130,7 @@ class ButtonsMixin(MaxBaseMixin):
         if not self._http_client:
             return SendResult(success=False, error="Not connected")
 
-        parts = chat_id.split(":", 1)
-        target_type = parts[0] if len(parts) > 1 else "user"
-        target_id = parts[1] if len(parts) > 1 else chat_id
-        params = {"chat_id": target_id} if target_type == "chat" else {"user_id": target_id}
+        params = self._resolve_recipient_params(chat_id)
 
         body: dict[str, Any] = {
             "text": text[:MAX_MESSAGE_LENGTH],

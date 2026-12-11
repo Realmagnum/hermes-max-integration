@@ -64,6 +64,14 @@ class MaxBaseMixin(BasePlatformAdapter):
     def _note_transport_failure(self, exc: BaseException, client: httpx.AsyncClient | None = None) -> None: ...
     async def _ensure_http_client(self) -> httpx.AsyncClient: ...
 
+    def _resolve_recipient_params(self, target: str) -> dict[str, str]:
+        """Resolve message recipient query params with bare-negative and DM mapping."""
+        params = _message_recipient_params(target)
+        if ":" not in target and "user_id" in params:
+            dm_user_ids = getattr(self, "_dm_user_ids", None) or {}
+            params["user_id"] = dm_user_ids.get(target, params["user_id"])
+        return params
+
     def _remember_dm(self, chat_id: str | int | None, user_id: str | int | None) -> None:
         """Record bidirectional mapping between MAX DM chat_id and user_id.
 

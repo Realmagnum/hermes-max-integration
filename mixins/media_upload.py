@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from gateway.platforms.base import SendResult
 
-from .base import MaxBaseMixin, _message_recipient_params
+from .base import MaxBaseMixin
 from .media_diagnostics import (
     identify_media_source,
     media_begin,
@@ -211,9 +211,7 @@ class MediaUploadMixin(MaxBaseMixin):
 
     async def _send_attachment_body(self, chat_id: str, body: dict[str, Any]) -> SendResult:
         """Send a validated attachment body; ambiguous effects are not repeated."""
-        params = _message_recipient_params(chat_id)
-        if ":" not in chat_id and "user_id" in params:
-            params["user_id"] = self._dm_user_ids.get(chat_id, params["user_id"])
+        params = self._resolve_recipient_params(chat_id)
         result = await send_ready_attachment(
             self._http_client, f"{MAX_API_BASE}/messages", params, body,
             self._media_ready_attempts, self._media_ready_timeout,

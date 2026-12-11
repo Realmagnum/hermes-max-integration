@@ -4,6 +4,7 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [2.12.0] — 2026-11-29
 
+- **Media recipient follow-up (URL images, batch images, buttons):** unified `send_image` (URL), `send_multiple_images`, and `_post_interactive` / `send_buttons` onto `MaxBaseMixin._resolve_recipient_params` so bare negative group IDs route to `chat_id` and known bare DM chat IDs resolve to `user_id`, with production-path tests in `tests/test_media_recipient_routing.py`.
 - **Adapter modularization (`MOD-001–003`):** extracted the interactive `/model` picker flow (~430 lines) from `adapter.py` into `mixins/models.py` (`ModelPickerMixin`) with full backward compatibility. [MOD-001–003](docs/specs/20261210-adapter-model-picker-mixin.md).
 - **Extended RPC & Desktop diagnostics (`DSP-001–003`):** `_plugin_status_rpc` now reports `table_renderer` (`cdp`/`pillow`/`disabled`), `chromium_available`, and `sessions_resume_full_tail` without leaking paths or secrets; Hermes Desktop (`desktop/plugin.js`) renders a `CDP`/`Pillow` badge next to the transport pill. [DSP-001–003](docs/specs/20261210-desktop-diagnostics-rpc.md).
 - **In-place picker editing & safe fallback (`PCK-001–004`, closes `PICKER-01`):** `/model` pagination, provider/back transitions, and `/sessions` refresh now edit the existing interactive message in place (`PUT /messages` with updated `inline_keyboard`), falling back to send-before-delete with state rollback so a failed transition never destroys an active picker. [PCK-001–004](docs/specs/20261210-picker-edit-pagination.md).

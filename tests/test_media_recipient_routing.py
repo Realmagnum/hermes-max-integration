@@ -105,3 +105,32 @@ async def test_standalone_media_recipient(max_api, monkeypatch, tmp_path, target
     upload, = max_api.calls("POST", "/uploads")
     assert max_api.params(upload) == {"type": kind}
     session.post.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target,expected", TARGETS + [
+    ("99", {"user_id": "42"}), ("user:99", {"user_id": "99"}), ("chat:99", {"chat_id": "99"}),
+])
+async def test_url_image_batch_images_and_buttons_recipient_routing(
+    make_adapter, max_api, tmp_path, target, expected,
+):
+    """MR follow-up: URL send_image, send_multiple_images, and send_buttons share recipient routing."""
+    a = make_adapter()
+    a._remember_dm("99", "42")
+    a.send_action = AsyncMock()
+    a._upload = AsyncMock(return_value="dummy-token")
+    max_api.route("POST", "/messages", json_body={"message": {"body": {"mid": "m-1"}}})
+
+    img_res = await a.send_image(target, "https://example.invalid/pic.png", caption="Pic")
+    assert img_res.success
+    assert max_api.params(max_api.calls("POST", "/messages")[-1]) == expected
+
+    local_png = tmp_path / "batch.png"
+    local_png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    batch_res = await a.send_multiple_images(target, [(str(local_png), "Cap")])
+    assert batch_res.success
+    assert max_api.params(max_api.calls("POST", "/messages")[-1]) == expected
+
+    btn_res = await a.send_buttons(target, "Choose:", [{"type": "callback", "text": "Go", "payload": "go"}])
+    assert btn_res.success
+    assert max_api.params(max_api.calls("POST", "/messages")[-1]) == expected
