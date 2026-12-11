@@ -94,4 +94,4 @@ Details: [security](docs/security.md), [dated compatibility evidence](docs/exter
 
 ## License and credits
 
-[MIT](LICENSE) · Built for [Hermes Agent](https://hermes-agent.nousresearch.com/docs), based on the architectural starting point of [hermes-max-platform](https://github.com/vladimiraldushin/hermes-max-platform).
+[MIT](LICENSE) · Built for [Hermes Agent](https://hermes-agent.nousresearch.com/docs), based on the architectural starting point of [hermes-max-platform](https://github.com/vladimiraldushin/hermes-max-platform). Thanks to [@HanenVit](https://github.com/HanenVit) for key reliability, upload, voice, and table-rendering contributions.

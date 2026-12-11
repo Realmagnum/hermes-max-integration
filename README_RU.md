@@ -94,4 +94,4 @@ hermes gateway setup
 
 ## Лицензия и благодарности
 
-[MIT](LICENSE) · Для [Hermes Agent](https://hermes-agent.nousresearch.com/docs), на основе архитектурной отправной точки [hermes-max-platform](https://github.com/vladimiraldushin/hermes-max-platform).
+[MIT](LICENSE) · Для [Hermes Agent](https://hermes-agent.nousresearch.com/docs), на основе архитектурной отправной точки [hermes-max-platform](https://github.com/vladimiraldushin/hermes-max-platform). Благодарность [@HanenVit](https://github.com/HanenVit) за значимый вклад в надёжность доставки, загрузку файлов, озвучку и рендер таблиц.

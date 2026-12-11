@@ -4,6 +4,7 @@
 
 ## [2.12.0] — 2026-12-11
 
+- **Контрибьюторы:** отдельная благодарность [@HanenVit](https://github.com/HanenVit) за вклад в ретраи `attachment.not.ready` (#6), CLI-вложения (#9), потоковую загрузку и проверки переносимости (#10), восстановление исходящей доставки и `voice-after-text` (#13), а также улучшение рендера таблиц Pillow (#14).
 - **Получатели вложений — продолжение (URL-картинки, батч-картинки, кнопки):** `send_image` (URL), `send_multiple_images` и `_post_interactive` / `send_buttons` переведены на единый `MaxBaseMixin._resolve_recipient_params` (отрицательные ID без префикса идут в `chat_id`, известные DM chat ID преобразуются в `user_id`), добавлены тесты в `tests/test_media_recipient_routing.py`.
 - **Модуляризация адаптера (`MOD-001–003`):** интерактивный `/model` picker (~430 строк) вынесен из `adapter.py` в `mixins/models.py` (`ModelPickerMixin`) с полным сохранением совместимости. [MOD-001–003](docs/specs/20261210-adapter-model-picker-mixin_RU.md).
 - **Расширенная диагностика RPC и Desktop (`DSP-001–003`):** `_plugin_status_rpc` теперь возвращает `table_renderer` (`cdp`/`pillow`/`disabled`), `chromium_available` и `sessions_resume_full_tail` без утечки путей и секретов; в Hermes Desktop (`desktop/plugin.js`) отображается бейдж `CDP`/`Pillow` рядом с транспортом. [DSP-001–003](docs/specs/20261210-desktop-diagnostics-rpc_RU.md).
