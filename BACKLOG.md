@@ -2,7 +2,7 @@
 
 [Russian version](BACKLOG_RU.md)
 
-Reviewed 2026-12-11 against `e4fd1cb`; GitHub Actions CI run [#48621710333](https://github.com/Realmagnum/hermes-max-integration/actions/runs/48621710333) passed all tests on `test-minimum-core` (Python 3.12), `test` (Python 3.14), `test-current-core` (Hermes v1.0.0 Olympus, Python 3.14), `security`, `dependency-audit`, and Ubuntu/Windows/macOS upload portability. Completed items live in [CHANGELOG.md](CHANGELOG.md) and [docs/specs/](docs/specs/).
+Reviewed 2026-12-11 against `11dba23`; GitHub Actions CI run [#48757316388](https://github.com/Realmagnum/hermes-max-integration/actions/runs/48757316388) **passed all jobs** (`test-minimum-core` Python 3.12, `test` Python 3.14, `test-current-core` Hermes v1.0.0 Olympus Python 3.14, `security`, `dependency-audit`, and Ubuntu/Windows/macOS upload portability). Completed items live in [CHANGELOG.md](CHANGELOG.md) and [docs/specs/](docs/specs/).
 
 ## Pre-release checklist for v2.12.0
 
@@ -15,7 +15,7 @@ Reviewed 2026-12-11 against `e4fd1cb`; GitHub Actions CI run [#48621710333](http
 
 - [ ] **OLY-FOLLOWUP · P2 — Hermes v1.0.0 (Olympus) visual Webapp check.** Remaining item after [OLY-001–006](docs/specs/20261210-hermes-v1-olympus-compat.md) (Desktop v1.0.0 checked and refined in `135ff0e`; `ctx.post_card` and `[PRIVATE]` imports audited 2026-12-11): verify `desktop/plugin.js` in Hermes Webapp if used.
 - [ ] **TBL-FOLLOWUP · P2 — Extended renderer acceptance.** Remaining independent checks for [TBL](docs/specs/20261104-table-renderer-evaluation.md): long-text/file delivery in MAX, mobile zoom readability, resource measurements, and clean-install verification with current Core. Keep Chromium sandbox enabled and MAX streaming disabled.
-- [ ] **OPS-001–010 · P2 (Blocked by Core) — MAX bot operations.** Contract exists ([20261031-bot-ops-tools.md](docs/specs/20261031-bot-ops-tools.md)), but implementation is blocked until Core provides a caller identity and per-chat authorization contract; a token/allowlist alone must not be assumed to establish caller identity.
+- [ ] **OPS-001–010 · P3 (Deferred / Out of core scope) — MAX bot operations.** Contract exists ([20261031-bot-ops-tools.md](docs/specs/20261031-bot-ops-tools.md)). Interesting capability (reading history, listing chats/members, pinning/admin), but it falls outside the core goal of this plugin (MAX transport gateway) and remains blocked on a Core caller-identity and per-chat authorization contract; not planned for the near term.
 - [ ] **PR #5 decision · P2 — MAX-provided voice transcription priority.** Decide whether to merge, adapt, or close open GitHub PR #5 (`feat: prefer MAX-provided transcription for voice/audio attachments`).
 
 ## Future / larger subprojects (P3)

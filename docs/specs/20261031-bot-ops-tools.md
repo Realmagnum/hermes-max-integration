@@ -4,7 +4,7 @@ Source: operator request, 2026-10-31. Baseline: `78d9abf`. Core: live tree at `/
 
 Scope: add a plugin-provided toolset that exposes the MAX Bot API operations the adapter currently does not use — message history, chat metadata, members/admins, pins. Read operations ship enabled; mutating operations are opt-in and owner-only. Delivery semantics of the existing adapter (send/receive, chunking, media, callbacks) must not change.
 
-**Status (2026-11-04): planned, not implemented.** Caller identity and per-chat authorization are unresolved; the contracts below are proposals, not evidence that those tests exist or pass. Resolve the Core identity seam before exposing read or write tools. Pin and unpin also mutate state and must be included in the final mutation authorization and opt-in policy. See [backlog](../../BACKLOG.md).
+**Status (2026-12-11): deferred (out of core plugin scope), not implemented.** While the capability is interesting, chat inspection and administration tools fall outside the primary goal of this plugin (a MAX messenger transport gateway for Hermes Agent). In addition, caller identity and per-chat authorization remain unresolved in Core; the contracts below are proposals, not evidence that those tests exist or pass. Resolve the Core identity seam before exposing read or write tools. Pin and unpin also mutate state and must be included in the final mutation authorization and opt-in policy. See [backlog](../../BACKLOG.md).
 
 ## Why this seam
 
