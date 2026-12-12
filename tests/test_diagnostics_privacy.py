@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-def _run_diagnostics(tmp_path, monkeypatch, token=None, response=None):
+def _run_diagnostics(tmp_path, monkeypatch, token=None, response=None, gateway_log=None):
     bash = shutil.which("bash")
     if sys.platform == "win32":
         bash = r"C:\Program Files\Git\bin\bash.exe"
@@ -25,7 +25,8 @@ def _run_diagnostics(tmp_path, monkeypatch, token=None, response=None):
     )
     marker = token or "file-token-must-not-be-used"
     (home / "logs" / "gateway.log").write_text(
-        f"MAX: connected {marker}\nMAX: poll ok {marker}\n", encoding="utf-8"
+        gateway_log if gateway_log is not None else f"MAX: connected {marker}\nMAX: poll ok {marker}\n",
+        encoding="utf-8",
     )
     trace = tmp_path / "requests"
     curl = commands / "curl"
@@ -95,3 +96,11 @@ def test_invalid_subscription_response_cannot_pass_diagnostics(tmp_path, monkeyp
     assert "invalid API response" in result.stdout
     assert "no stale subscriptions" not in result.stdout
     assert token not in result.stdout + result.stderr
+
+
+def test_diagnostics_accepts_real_long_polling_started_log(tmp_path, monkeypatch):
+    token = "test-environment-token-marker"
+    log = "MAX: connected as @test_bot (id=1)\nMAX: long polling started\n"
+    result, _ = _run_diagnostics(tmp_path, monkeypatch, token, gateway_log=log)
+    assert "Polling record found" in result.stdout
+    assert "no poll activity" not in result.stdout

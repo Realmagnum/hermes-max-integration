@@ -104,8 +104,8 @@ if [ "$MODE" = "webhook" ]; then
 else
     desc="Polling activity in logs"
     if [ -f "$GATEWAY_LOG" ]; then
-        # Check for recent poll entries (last 10 lines with "MAX: poll" not being errors)
-        poll_lines=$(grep "MAX: poll" "$GATEWAY_LOG" 2>/dev/null | tail -10 || true)
+        # Check for polling start or poll entries (excluding poll errors)
+        poll_lines=$(grep -E "MAX: (long polling started|poll)" "$GATEWAY_LOG" 2>/dev/null | tail -10 || true)
         poll_ok=$(echo "$poll_lines" | grep -v "poll error" | grep -v "poll HTTP" || true)
         poll_err=$(echo "$poll_lines" | grep -E "poll error|poll HTTP" || true)
         if [ -n "$poll_ok" ]; then
