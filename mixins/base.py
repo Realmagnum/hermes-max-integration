@@ -11,6 +11,22 @@ import httpx
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent
 
 _QUIET_HOURS_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})\s*$")
+_MUTE_DURATION_RE = re.compile(r"^\s*(\d+)\s*([smhdSMHD])\s*$")
+_MUTE_UNIT_SECONDS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def parse_mute_duration(raw: str | None) -> float | None:
+    """Parse timed mute duration ``<N>s|m|h|d`` (10 seconds .. 7 days)."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    m = _MUTE_DURATION_RE.match(text)
+    if not m:
+        return None
+    seconds = int(m.group(1)) * _MUTE_UNIT_SECONDS[m.group(2).lower()]
+    if not (10.0 <= seconds <= 7 * 86400.0):
+        return None
+    return seconds
 
 
 def parse_quiet_hours(raw: str | None) -> tuple[int, int] | None:

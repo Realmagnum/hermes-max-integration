@@ -176,6 +176,7 @@ from .mixins.base import (
     _http_body_snippet,
     _is_retryable_http_status,
     check_max_json_response,
+    parse_mute_duration,
     parse_quiet_hours,
     truncate_filename,
 )
@@ -831,6 +832,15 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         self._table_image_dir: Path = AUDIO_CACHE_DIR.parent / "table_images"
         if self._table_as_image:
             self._table_image_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._table_csv_min_rows: int = _coerce_int(
+            os.getenv("MAX_TABLE_CSV_MIN_ROWS")
+            if "MAX_TABLE_CSV_MIN_ROWS" in os.environ
+            else extra.get("table_csv_min_rows", 0),
+            0,
+            minimum=0,
+            maximum=500,
+        )
+        self._chat_muted_until: dict[str, float] = {}
 
         # Voice reply AFTER the text. Core's auto voice reply speaks BEFORE the text, so the text
         # waits for the whole synthesis (183 s for a 2200-char reply on 2026-12-01) and a platform
@@ -2022,6 +2032,35 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             await self._handle_panel_command(text, scoped_chat_id, user_id)
             return None
 
+        # MTC-001: timed /mute <duration> and /unmute (per-chat local timer).
+        cmd_parts = text.split(maxsplit=1) if text else []
+        cmd_head = cmd_parts[0].lower() if cmd_parts else ""
+        cmd_arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
+        if cmd_head == "/unmute" or (cmd_head == "/mute" and cmd_arg.lower() in {"off", "0"}):
+            self._chat_muted_until.pop(scoped_chat_id, None)
+            await self.send(scoped_chat_id, "🔊 Ответы бота в этом чате снова включены.", voice_after_text=False)
+            return None
+        if cmd_head == "/mute" and cmd_arg:
+            dur = parse_mute_duration(cmd_arg)
+            if dur is not None:
+                self._chat_muted_until[scoped_chat_id] = time.monotonic() + dur
+                await self.send(
+                    scoped_chat_id,
+                    f"🔇 Бот заглушён в этом чате на `{cmd_arg}`. Для досрочного включения: `/unmute` или `/mute off`.",
+                    voice_after_text=False,
+                )
+                return None
+        if cmd_head == "/mute" and not cmd_arg and scoped_chat_id in self._chat_muted_until:
+            self._chat_muted_until.pop(scoped_chat_id, None)
+            await self.send(scoped_chat_id, "🔊 Таймер тишины снят; ответы бота снова включены.", voice_after_text=False)
+            return None
+        muted_until = self._chat_muted_until.get(scoped_chat_id)
+        if muted_until is not None:
+            if time.monotonic() < muted_until:
+                logger.debug("MAX: ignoring message in timed-muted chat %s", scoped_chat_id)
+                return None
+            self._chat_muted_until.pop(scoped_chat_id, None)
+
         # Extract media
         media_urls, media_types = await self._extract_inbound_media(update, message, body)
         logger.debug(
@@ -2828,6 +2867,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         card_copies: list[str] = []
         card_copy_positions: list[int] = []
         generated_label_positions: set[int] = set()
+        csv_exports: list[bytes] = []
 
         # Parse image and text modes together so examples inside fenced blocks
         # remain literal and layout markers have the same scope in both modes.
@@ -2887,6 +2927,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 layout = turn_layout or chat_layout
                 turn_layout = None
                 if has_sep and len(table_lines) >= 2:
+                    if self._table_csv_min_rows > 0:
+                        csv_data = self._table_lines_to_csv(table_lines, self._table_csv_min_rows)
+                        if csv_data:
+                            csv_exports.append(csv_data)
                     token = None
                     if self._table_as_image:
                         if layout is None:
@@ -3100,6 +3144,31 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     logger.error("MAX: card text copy send failed: %s", exc)
                     await report_copy_failure()
                     return SendResult(success=False, error="Card text copy send failed (see logs)")
+
+        if csv_exports and last_result is not None and last_result.success:
+            self._table_image_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for csv_idx, csv_bytes in enumerate(csv_exports, start=1):
+                csv_path = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb", suffix=".csv", prefix=f"table-{csv_idx}-",
+                        dir=self._table_image_dir, delete=False,
+                    ) as csv_file:
+                        csv_path = Path(csv_file.name)
+                        csv_file.write(csv_bytes)
+                    await self.send_document(
+                        chat_id, str(csv_path),
+                        caption=f"📊 table-{csv_idx}.csv",
+                        reply_to=copy_reply_mid,
+                    )
+                except Exception:
+                    logger.warning("MAX: failed to send CSV export table-%d.csv", csv_idx, exc_info=True)
+                finally:
+                    if csv_path is not None:
+                        try:
+                            csv_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
 
         if len(chunks) > 1:
             logger.info("MAX: split outbound message into %s chunks for %s", len(chunks), chat_id)
@@ -3943,7 +4012,8 @@ def _env_enablement() -> dict | None:
     for key, env_name in (("sessions_limit", "MAX_SESSIONS_LIMIT"),
                           ("sessions_default_all", "MAX_SESSIONS_DEFAULT_ALL"),
                           ("sessions_resume_full_tail", "MAX_SESSIONS_RESUME_FULL_TAIL"),
-                          ("disable_link_preview", "MAX_DISABLE_LINK_PREVIEW")):
+                          ("disable_link_preview", "MAX_DISABLE_LINK_PREVIEW"),
+                          ("table_csv_min_rows", "MAX_TABLE_CSV_MIN_ROWS")):
         if env_name in os.environ:
             extra[key] = os.environ[env_name]
 
@@ -3992,6 +4062,7 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "quiet_hours": "MAX_QUIET_HOURS",
         "table_as_image": "MAX_TABLE_AS_IMAGE",
         "table_layout": "MAX_TABLE_LAYOUT",
+        "table_csv_min_rows": "MAX_TABLE_CSV_MIN_ROWS",
         "status_panel": "MAX_STATUS_PANEL",
         "status_panel_interval": "MAX_STATUS_PANEL_INTERVAL",
         "status_panel_dm_mode": "MAX_STATUS_PANEL_DM_MODE",

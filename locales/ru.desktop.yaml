@@ -99,3 +99,7 @@ messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.placeholder: "true"
 messaging.fieldCopy.MAX_QUIET_HOURS.label: "Тихие часы (без звука)"
 messaging.fieldCopy.MAX_QUIET_HOURS.help: "Локальное окно ЧЧ:ММ-ЧЧ:ММ (напр. 23:00-08:00), в которое сообщения уходят с notify=false. Пусто = выключено."
 messaging.fieldCopy.MAX_QUIET_HOURS.placeholder: "23:00-08:00"
+
+messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.label: "Порог экспорта таблиц в CSV (строк)"
+messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.help: "Прикладывать файл UTF-8 CSV к большим Markdown-таблицам с числом строк >= N (0 = выключено, по умолчанию 0)."
+messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.placeholder: "0"

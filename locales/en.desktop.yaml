@@ -99,3 +99,7 @@ messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.placeholder: "true"
 messaging.fieldCopy.MAX_QUIET_HOURS.label: "Quiet hours (silent push)"
 messaging.fieldCopy.MAX_QUIET_HOURS.help: "Local HH:MM-HH:MM window (e.g. 23:00-08:00) during which messages are sent with notify=false. Leave empty to disable."
 messaging.fieldCopy.MAX_QUIET_HOURS.placeholder: "23:00-08:00"
+
+messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.label: "CSV export threshold (table rows)"
+messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.help: "Attach a UTF-8 CSV file alongside Markdown tables with at least N data rows (0 = disabled, default 0)."
+messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.placeholder: "0"

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import logging
 import math
 import os
@@ -210,6 +212,23 @@ class TableRendererMixin(MaxBaseMixin):
                 i += 1
 
         return '\n'.join(result_lines)
+
+    @classmethod
+    def _table_lines_to_csv(cls, table_lines: list, min_rows: int) -> bytes | None:
+        """MTC-002: convert a Markdown pipe table to UTF-8-SIG CSV when data rows >= min_rows."""
+        if min_rows <= 0:
+            return None
+        parsed = cls._parse_table_rows(table_lines)
+        if not parsed:
+            return None
+        rows, _ncols = parsed
+        if len(rows) - 1 < min_rows:
+            return None
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        for row in rows:
+            writer.writerow(row)
+        return buf.getvalue().encode("utf-8-sig")
 
     @staticmethod
     def _parse_table_rows(lines: list) -> tuple:
