@@ -75,3 +75,23 @@ messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.placeholder: "777,888"
 messaging.fieldCopy.MAX_WEBHOOK_URL.label: "Public webhook URL"
 messaging.fieldCopy.MAX_WEBHOOK_URL.help: "Public HTTPS endpoint. Empty selects long polling; host/port/path alone do not enable webhooks."
 messaging.fieldCopy.MAX_WEBHOOK_URL.placeholder: "https://bot.example.com/max/webhook"
+
+messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.label: "Disable link previews"
+messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.help: "Add disable_link_preview=true to outbound MAX messages to suppress URL preview cards (true/false, default false)."
+messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.placeholder: "false"
+
+messaging.fieldCopy.MAX_STATUS_PANEL.label: "Session status panel"
+messaging.fieldCopy.MAX_STATUS_PANEL.help: "Enable per-chat pinned/anchored session status panel with quick action buttons (true/false, default false)."
+messaging.fieldCopy.MAX_STATUS_PANEL.placeholder: "false"
+
+messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.label: "Status panel refresh interval"
+messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.help: "Periodic refresh interval in seconds for active status panels (0 = event-only, default 60)."
+messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.placeholder: "60"
+
+messaging.fieldCopy.MAX_STATUS_PANEL_DM_MODE.label: "Status panel DM mode"
+messaging.fieldCopy.MAX_STATUS_PANEL_DM_MODE.help: "Behavior in DM chats where MAX API has no pin: anchor (default), repost, or off."
+messaging.fieldCopy.MAX_STATUS_PANEL_DM_MODE.placeholder: "anchor"
+
+messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.label: "Auto-create status panel"
+messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.help: "Automatically create the status panel on first chat activity when enabled (true/false, default true)."
+messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.placeholder: "true"

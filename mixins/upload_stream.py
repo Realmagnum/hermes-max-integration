@@ -230,7 +230,11 @@ async def post_file(session, url: str, path: str, kind: str, *, admitted=None):
     if parsed.scheme != "https" or parsed.username or parsed.password or parsed.fragment:
         raise ValueError("Unsafe upload URL")
     form = aiohttp.FormData()
-    form.add_field("data", FilePayload(path, size), filename=Path(path).name)
+    upload_name = Path(path).name
+    if len(upload_name) > 200:
+        suffix = Path(upload_name).suffix
+        upload_name = f"{Path(upload_name).stem[:200 - len(suffix)]}{suffix}" if suffix and len(suffix) < 200 else upload_name[:200]
+    form.add_field("data", FilePayload(path, size), filename=upload_name)
     async with session.post(url, data=form, allow_redirects=False) as response:
         raw = bytearray()
         while chunk := await response.content.read(min(8192, RESPONSE_LIMIT + 1 - len(raw))):

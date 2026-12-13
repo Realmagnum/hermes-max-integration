@@ -2,10 +2,46 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 import httpx
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent
+
+
+class MaxApiResponseError(RuntimeError):
+    """Raised when MAX API returns HTTP 200 with JSON body ``{"success": false}``."""
+
+    def __init__(self, code: str = "", message: str = ""):
+        self.code = str(code or "")
+        self.api_message = str(message or "")
+        detail = ": ".join(part for part in (self.code, self.api_message) if part) or "success=false"
+        super().__init__(f"MAX API error ({detail})")
+
+
+def check_max_json_response(data: Any) -> dict[str, Any]:
+    """Validate MAX API JSON payload; raise MaxApiResponseError on ``success: false``."""
+    if isinstance(data, dict):
+        if data.get("success") is False:
+            raise MaxApiResponseError(
+                code=str(data.get("code") or ""),
+                message=str(data.get("message") or data.get("error") or ""),
+            )
+        return data
+    return {}
+
+
+def truncate_filename(name: str, max_len: int = 200) -> str:
+    """Truncate a filename to ``<= max_len`` characters while preserving its extension."""
+    clean = str(name or "").strip()
+    if not clean or len(clean) <= max_len:
+        return clean
+    p = Path(clean)
+    suffix = p.suffix
+    if suffix and len(suffix) < max_len:
+        stem_budget = max_len - len(suffix)
+        return f"{p.stem[:stem_budget]}{suffix}"
+    return clean[:max_len]
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +106,12 @@ class MaxBaseMixin(BasePlatformAdapter):
         if ":" not in target and "user_id" in params:
             dm_user_ids = getattr(self, "_dm_user_ids", None) or {}
             params["user_id"] = dm_user_ids.get(target, params["user_id"])
+        return params
+
+    def _apply_link_preview_param(self, params: dict[str, str], *, force: bool = False) -> dict[str, str]:
+        """Attach ``disable_link_preview=true`` when configured or explicitly forced."""
+        if force or getattr(self, "_disable_link_preview", False):
+            return {**params, "disable_link_preview": "true"}
         return params
 
     def _remember_dm(self, chat_id: str | int | None, user_id: str | int | None) -> None:

@@ -57,7 +57,7 @@ async def send_ready_attachment(client, url, params, body, attempts, timeout, *,
             media_event("readiness", "response", status=getattr(resp, "status_code", None), attempt=attempt + 1)
             resp.raise_for_status()
             data = resp.json()
-            if data.get("ok", True) is False:
+            if data.get("ok", True) is False or data.get("success", True) is False:
                 media_event("readiness", "rejected", status=getattr(resp, "status_code", None), attempt=attempt + 1)
                 return SendResult(success=False, error="MAX rejected attachment", retryable=False)
             message = data.get("message", {})

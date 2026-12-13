@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 from gateway.platforms.base import SendResult
 
-from .base import MaxBaseMixin
+from .base import MaxBaseMixin, check_max_json_response
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ class ButtonsMixin(MaxBaseMixin):
         if not self._http_client:
             return SendResult(success=False, error="Not connected")
 
-        params = self._resolve_recipient_params(chat_id)
+        params = self._apply_link_preview_param(self._resolve_recipient_params(chat_id))
 
         body: dict[str, Any] = {
             "text": text[:MAX_MESSAGE_LENGTH],
@@ -150,7 +150,7 @@ class ButtonsMixin(MaxBaseMixin):
                 f"{MAX_API_BASE}/messages", params=params, json=body,
             )
             resp.raise_for_status()
-            d = resp.json()
+            d = check_max_json_response(resp.json())
             rec = d.get("message", {}).get("recipient", {})
             resp_cid = rec.get("chat_id")
             resp_uid = rec.get("user_id") or params.get("user_id")
@@ -187,9 +187,7 @@ class ButtonsMixin(MaxBaseMixin):
                 json=body,
             )
             resp.raise_for_status()
-            d = resp.json() if hasattr(resp, "json") else {}
-            if not isinstance(d, dict):
-                d = {}
+            d = check_max_json_response(resp.json() if hasattr(resp, "json") else {})
             return SendResult(success=True, message_id=message_id, raw_response=d)
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
             self._note_transport_failure(e, client)

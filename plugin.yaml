@@ -101,6 +101,21 @@ optional_env:
   - name: MAX_EDIT_THROTTLE
     description: "Minimum seconds between streaming edits of the same message (default: 0.2). Applies per chat/message; content queued inside the window is flushed automatically."
     prompt: "Streaming edit throttle in seconds (e.g. 0.2)"
+  - name: MAX_STATUS_PANEL
+    description: "Enable per-chat pinned/anchored session status panel with quick action buttons (true/false, default: false)"
+    prompt: "Enable session status panel (true/false)"
+  - name: MAX_STATUS_PANEL_INTERVAL
+    description: "Periodic refresh interval in seconds for active status panels (0 = event-only, default: 60)"
+    prompt: "Status panel refresh interval in seconds"
+  - name: MAX_STATUS_PANEL_DM_MODE
+    description: "Status panel mode in DM chats where MAX API has no pin: anchor (default), repost, or off"
+    prompt: "Status panel DM mode (anchor/repost/off)"
+  - name: MAX_STATUS_PANEL_AUTO_CREATE
+    description: "Automatically create the status panel on first chat activity when status_panel is enabled (true/false, default: true)"
+    prompt: "Auto-create status panel on chat activity (true/false)"
+  - name: MAX_DISABLE_LINK_PREVIEW
+    description: "Disable link preview cards on outbound MAX messages via disable_link_preview=true query parameter (true/false, default: false)"
+    prompt: "Disable link previews (true/false)"
 
 # Typed settings schema for `hermes plugins config max-platform` (Hermes v1.0.0+).
 config_schema:
@@ -154,3 +169,28 @@ config_schema:
     default: 0.2
     required: false
     description: "Minimum seconds between streaming message edits per chat"
+  status_panel:
+    type: bool
+    default: false
+    required: false
+    description: "Enable per-chat pinned/anchored session status panel with quick action buttons"
+  status_panel_interval:
+    type: int
+    default: 60
+    required: false
+    description: "Periodic refresh interval in seconds for active chats (0 = event-only)"
+  status_panel_dm_mode:
+    type: str
+    default: "anchor"
+    required: false
+    description: "Status panel behavior in DM chats: anchor, repost, or off"
+  status_panel_auto_create:
+    type: bool
+    default: true
+    required: false
+    description: "Automatically create the status panel on first chat activity"
+  disable_link_preview:
+    type: bool
+    default: false
+    required: false
+    description: "Disable URL preview cards on outbound MAX messages"

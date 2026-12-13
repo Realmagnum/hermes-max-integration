@@ -172,7 +172,12 @@ else:  # pragma: no cover — older Hermes core
 
 from .credential_support import get_max_secret
 from .media_caption import media_caption, transform_max_media_output
-from .mixins.base import _http_body_snippet, _is_retryable_http_status
+from .mixins.base import (
+    _http_body_snippet,
+    _is_retryable_http_status,
+    check_max_json_response,
+    truncate_filename,
+)
 from .mixins.buttons import ButtonsMixin
 from .mixins.callback_auth import CallbackAuthMixin
 from .mixins.media_upload import (  # noqa: F401 — re-export (tests use adapter._ALLOWED_UPLOAD_HOSTS)
@@ -187,6 +192,13 @@ from .mixins.sessions import SessionsMixin
 from .mixins.standalone import (  # noqa: F401 — re-export (tests use adapter._standalone_get_token)
     _standalone_get_token,
     _standalone_send,
+)
+from .mixins.status_panel import (
+    STATUS_PANEL_DEFAULT_INTERVAL,
+    STATUS_PANEL_MAX_INTERVAL,
+    STATUS_PANEL_MIN_INTERVAL,
+    STATUS_PANEL_VALID_DM_MODES,
+    StatusPanelMixin,
 )
 from .mixins.table_renderer import TableRendererMixin
 from .mixins.webhook import (  # noqa: F401 — re-export (tests use adapter._verify_raw_secret)
@@ -776,7 +788,7 @@ class _StreamEditState:
 
 # ── MaxAdapter ───────────────────────────────────────────────────────────
 
-class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAuthMixin, WebhookMixin, SessionsMixin, ModelPickerMixin, BasePlatformAdapter):
+class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAuthMixin, WebhookMixin, SessionsMixin, ModelPickerMixin, StatusPanelMixin, BasePlatformAdapter):
     """MAX messenger platform adapter (voice transcription via Hermes core STT)."""
 
     def __init__(self, config: PlatformConfig):
@@ -873,6 +885,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             or extra.get("allow_all_users", False),
             False,
         )
+        self._disable_link_preview: bool = _coerce_bool(
+            os.getenv("MAX_DISABLE_LINK_PREVIEW")
+            if "MAX_DISABLE_LINK_PREVIEW" in os.environ
+            else extra.get("disable_link_preview", False),
+            False,
+        )
 
         # Cross-platform session commands expose sessions from other
         # platforms, so they are an explicit opt-in and owner-only (SEC-05).
@@ -959,6 +977,50 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if self._overload_policy not in OVERLOAD_POLICIES:
             logger.warning("MAX: unknown overload policy %r; using %s", self._overload_policy, OVERLOAD_DROP_OLDEST)
             self._overload_policy = OVERLOAD_DROP_OLDEST
+
+        # Per-chat session status panel (opt-in)
+        self._status_panel_enabled: bool = _coerce_bool(
+            os.getenv("MAX_STATUS_PANEL") or extra.get("status_panel", False),
+            False,
+        )
+        raw_panel_interval = os.getenv("MAX_STATUS_PANEL_INTERVAL")
+        if raw_panel_interval is None or raw_panel_interval == "":
+            raw_panel_interval = extra.get("status_panel_interval", STATUS_PANEL_DEFAULT_INTERVAL)
+        try:
+            if isinstance(raw_panel_interval, bool):
+                raise TypeError("bool")
+            parsed_interval = int(str(raw_panel_interval).strip())
+            if parsed_interval == 0:
+                self._status_panel_interval = 0
+            elif STATUS_PANEL_MIN_INTERVAL <= parsed_interval <= STATUS_PANEL_MAX_INTERVAL:
+                self._status_panel_interval = parsed_interval
+            else:
+                raise ValueError("out of range")
+        except (TypeError, ValueError):
+            logger.warning(
+                "MAX: invalid status_panel_interval=%r; using default %d (allowed: 0 or %d..%d)",
+                raw_panel_interval,
+                STATUS_PANEL_DEFAULT_INTERVAL,
+                STATUS_PANEL_MIN_INTERVAL,
+                STATUS_PANEL_MAX_INTERVAL,
+            )
+            self._status_panel_interval = STATUS_PANEL_DEFAULT_INTERVAL
+        raw_panel_dm = str(
+            os.getenv("MAX_STATUS_PANEL_DM_MODE")
+            or extra.get("status_panel_dm_mode")
+            or "anchor"
+        ).strip().lower()
+        if raw_panel_dm not in STATUS_PANEL_VALID_DM_MODES:
+            logger.warning("MAX: invalid status_panel_dm_mode=%r; using anchor", raw_panel_dm)
+            raw_panel_dm = "anchor"
+        self._status_panel_dm_mode: str = raw_panel_dm
+        self._status_panel_auto_create: bool = _coerce_bool(
+            os.getenv("MAX_STATUS_PANEL_AUTO_CREATE")
+            if os.getenv("MAX_STATUS_PANEL_AUTO_CREATE") is not None
+            else extra.get("status_panel_auto_create", True),
+            True,
+        )
+        self._init_status_panel_state()
 
         # Runtime state
         self._http_client: httpx.AsyncClient | None = None
@@ -1168,6 +1230,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             {"name": "topic", "description": "Темы в Telegram DM (off|help|session-id)"},
             {"name": "mute", "description": "Заглушить / включить ответы бота в этом чате"},
             {"name": "context", "description": "Использование контекстного окна"},
+            {"name": "panel", "description": "Панель статуса сессии (on|off|refresh|repin)"},
         ]
         try:
             resp = await self._http_client.patch(
@@ -1458,12 +1521,17 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return False
 
         if self._use_webhook:
-            return await self._start_webhook()
-        return await self._start_polling()
+            started = await self._start_webhook()
+        else:
+            started = await self._start_polling()
+        if started:
+            self._start_status_panel_loop()
+        return started
 
     async def disconnect(self) -> None:
         """Shut down the adapter (idempotent, tolerates partial-init state)."""
         self._running = False
+        self._stop_status_panel_loop()
         # A reply already delivered as text may still be synthesizing its voice; it must not
         # upload into a disconnected client.
         pending_voice = self._cancel_voice_after_text()
@@ -1629,7 +1697,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     url += f"&marker={last_marker}"
                 resp = await self._http_client.get(url, timeout=httpx.Timeout(POLL_TIMEOUT + 10))
                 if resp.status_code == 200:
-                    data = resp.json()
+                    data = check_max_json_response(resp.json())
                     for u in data.get("updates", []):
                         event = await self._build_event(u)
                         if event is not None:
@@ -1771,6 +1839,38 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         return None
 
+    @staticmethod
+    def _extract_forwarded_prefix(message: dict[str, Any]) -> str:
+        """A26-002: extract author and text from a MAX forwarded message link."""
+        link = message.get("link")
+        if not isinstance(link, dict):
+            return ""
+        if str(link.get("type") or "").strip().lower() != "forward":
+            return ""
+        fwd_msg = link.get("message")
+        if not isinstance(fwd_msg, dict):
+            return ""
+        sender = link.get("sender") or fwd_msg.get("sender") or {}
+        author = ""
+        if isinstance(sender, dict):
+            author = str(
+                sender.get("name")
+                or sender.get("first_name")
+                or sender.get("username")
+                or ""
+            ).strip()
+        fwd_body = fwd_msg.get("body") if isinstance(fwd_msg.get("body"), dict) else {}
+        fwd_text = str(fwd_body.get("text") or fwd_msg.get("text") or "").strip()
+        if not fwd_text:
+            atts = fwd_body.get("attachments") or fwd_msg.get("attachments") or []
+            if isinstance(atts, list) and atts:
+                kinds = ", ".join(str(a.get("type") or "attachment") for a in atts if isinstance(a, dict))
+                fwd_text = f"[{kinds}]" if kinds else "[attachment]"
+            else:
+                return ""
+        header = f"[Forwarded from {author}]:" if author else "[Forwarded]:"
+        return f"{header}\n{fwd_text}"
+
     async def _on_message_created(self, update: dict) -> MessageEvent | None:
         """Process message_created update. Returns MessageEvent or None."""
         message = update.get("message", {}) or {}
@@ -1796,6 +1896,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         )
 
         text = (body.get("text") or message.get("text") or "").strip()
+        # A26-002: expand forwarded message context into the user turn.
+        fwd_prefix = self._extract_forwarded_prefix(message)
+        if fwd_prefix:
+            text = f"{fwd_prefix}\n\n{text}".strip() if text else fwd_prefix
 
         chat = update.get("chat", {}) or {}
         chat_id_str = str(
@@ -1854,6 +1958,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             else:
                 current = self._chat_table_layouts.get(scoped_chat_id, self._table_layout)
                 await self.send(scoped_chat_id, f"Режим таблиц: {current}. Использование: /tablelayout table|cards|auto")
+            return None
+
+        if text.split(maxsplit=1)[:1] == ["/panel"]:
+            await self._handle_panel_command(text, scoped_chat_id, user_id)
             return None
 
         # Extract media
@@ -1954,6 +2062,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         self._remember_interaction_owner(
             session_key=session_key, chat_id=scoped_chat_id, user_id=user_id,
         )
+        self._schedule_status_panel_refresh(scoped_chat_id)
 
         return MessageEvent(
             text=text,
@@ -2547,6 +2656,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         body, header_type = downloaded
         content_type = header_type.split(";", 1)[0].strip().lower()
         filename = self._find_first_filename(attachment) or Path(urlparse(url).path).name or "document"
+        filename = truncate_filename(filename, 200)
         ext = Path(filename).suffix.lower()
         if not content_type or content_type == "application/octet-stream":
             guessed, _ = mimetypes.guess_type(filename)
@@ -2819,11 +2929,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 client = await self._ensure_http_client()
                 resp = await client.post(
                     f"{MAX_API_BASE}/messages",
-                    params={**params, "disable_link_preview": "true"} if plain_main else params,
+                    params=self._apply_link_preview_param(params, force=plain_main),
                     json=body,
                 )
                 resp.raise_for_status()
-                data = resp.json()
+                data = check_max_json_response(resp.json())
                 msg = data.get("message", {})
                 rec = msg.get("recipient", {})
                 resp_cid = rec.get("chat_id")
@@ -2934,6 +3044,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             logger.info("MAX: split outbound message into %s chunks for %s", len(chunks), chat_id)
         if last_result is not None and last_result.success:
             self._schedule_voice_after_text(chat_id, content, reply_to, allowed=voice_after_text)
+            self._schedule_status_panel_refresh(chat_id, count_outbound=True)
         return last_result or SendResult(success=False, error="No content to send")
 
     # ═════════════════════════════════════════════════════════════════════
@@ -3233,6 +3344,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 params={"message_id": message_id},
             )
             resp.raise_for_status()
+            if hasattr(resp, "json"):
+                check_max_json_response(resp.json())
             return SendResult(success=True, message_id=message_id)
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
             self._note_transport_failure(e, self._http_client)
@@ -3260,7 +3373,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             await self.send_action(chat_id, "sending_photo")
         except Exception:  # noqa: BLE001, S110 — cosmetic action failure must not add log noise.
             pass
-        params = self._resolve_recipient_params(chat_id)
+        params = self._apply_link_preview_param(self._resolve_recipient_params(chat_id))
         body: dict[str, Any] = {
             "text": caption or "",
             "attachments": [{"type": "image", "payload": {"url": image_url}}],
@@ -3272,7 +3385,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             resp = await self._http_client.post(f"{MAX_API_BASE}/messages", params=params, json=body)
             media_event("send", "pending", status=getattr(resp, "status_code", None))
             resp.raise_for_status()
-            d = resp.json()
+            d = check_max_json_response(resp.json())
             rec = d.get("message", {}).get("recipient", {})
             resp_cid = rec.get("chat_id")
             resp_uid = rec.get("user_id") or params.get("user_id")
@@ -3334,7 +3447,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     else:
                         return await self._send_multiple_images_fallback(chat_id, images, reply_to=None, metadata=metadata, diagnostics=diagnostics)
 
-            params = self._resolve_recipient_params(chat_id)
+            params = self._apply_link_preview_param(self._resolve_recipient_params(chat_id))
             body: dict[str, Any] = {
                 "text": " ".join(c for c in captions if c).strip() or "📷",
                 "attachments": [{"type": "image", "payload": {"token": t}} for t in tokens],
@@ -3346,7 +3459,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 for operation in diagnostics:
                     operation.emit("send", "pending", status=getattr(resp, "status_code", None))
                 resp.raise_for_status()
-                d = resp.json()
+                d = check_max_json_response(resp.json())
                 rec = d.get("message", {}).get("recipient", {})
                 resp_cid = rec.get("chat_id")
                 resp_uid = rec.get("user_id") or params.get("user_id")
@@ -3507,6 +3620,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return await self._handle_model_callback(data, user_id, payload, scoped_chat_id, message_id)
         elif prefix == "session":
             return await self._handle_session_callback(data, user_id, scoped_chat_id, message_id)
+        elif prefix == "panel":
+            return await self._handle_panel_callback(data, user_id, scoped_chat_id, message_id)
+        elif prefix == "panel_appr":
+            return await self._handle_panel_approval_callback(data, user_id, scoped_chat_id, message_id)
         else:
             logger.warning("MAX: unknown callback prefix: %s", prefix)
             return None
@@ -3763,7 +3880,8 @@ def _env_enablement() -> dict | None:
 
     for key, env_name in (("sessions_limit", "MAX_SESSIONS_LIMIT"),
                           ("sessions_default_all", "MAX_SESSIONS_DEFAULT_ALL"),
-                          ("sessions_resume_full_tail", "MAX_SESSIONS_RESUME_FULL_TAIL")):
+                          ("sessions_resume_full_tail", "MAX_SESSIONS_RESUME_FULL_TAIL"),
+                          ("disable_link_preview", "MAX_DISABLE_LINK_PREVIEW")):
         if env_name in os.environ:
             extra[key] = os.environ[env_name]
 
@@ -3808,8 +3926,13 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "sessions_limit": "MAX_SESSIONS_LIMIT",
         "sessions_default_all": "MAX_SESSIONS_DEFAULT_ALL",
         "sessions_resume_full_tail": "MAX_SESSIONS_RESUME_FULL_TAIL",
+        "disable_link_preview": "MAX_DISABLE_LINK_PREVIEW",
         "table_as_image": "MAX_TABLE_AS_IMAGE",
         "table_layout": "MAX_TABLE_LAYOUT",
+        "status_panel": "MAX_STATUS_PANEL",
+        "status_panel_interval": "MAX_STATUS_PANEL_INTERVAL",
+        "status_panel_dm_mode": "MAX_STATUS_PANEL_DM_MODE",
+        "status_panel_auto_create": "MAX_STATUS_PANEL_AUTO_CREATE",
     }
 
     for key, env_name in mapping.items():

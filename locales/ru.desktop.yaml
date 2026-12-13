@@ -75,3 +75,23 @@ messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.placeholder: "777,888"
 messaging.fieldCopy.MAX_WEBHOOK_URL.label: "Публичный URL webhook"
 messaging.fieldCopy.MAX_WEBHOOK_URL.help: "Публичный HTTPS endpoint. Пустое значение выбирает long polling; host/port/path сами по себе не включают webhook."
 messaging.fieldCopy.MAX_WEBHOOK_URL.placeholder: "https://bot.example.com/max/webhook"
+
+messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.label: "Отключить превью ссылок"
+messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.help: "Добавлять disable_link_preview=true к исходящим сообщениям MAX, чтобы скрывать карточки предпросмотра ссылок (true/false, по умолчанию false)."
+messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.placeholder: "false"
+
+messaging.fieldCopy.MAX_STATUS_PANEL.label: "Панель статуса сессии"
+messaging.fieldCopy.MAX_STATUS_PANEL.help: "Включить закреплённую/якорную панель статуса сессии с быстрыми кнопками в чате (true/false, по умолчанию false)."
+messaging.fieldCopy.MAX_STATUS_PANEL.placeholder: "false"
+
+messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.label: "Интервал обновления панели статуса"
+messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.help: "Периодичность обновления активной панели статуса в секундах (0 = только по событиям, по умолчанию 60)."
+messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.placeholder: "60"
+
+messaging.fieldCopy.MAX_STATUS_PANEL_DM_MODE.label: "Режим панели статуса в ЛС"
+messaging.fieldCopy.MAX_STATUS_PANEL_DM_MODE.help: "Поведение в личных чатах (где MAX API не поддерживает pin): anchor (по умолчанию), repost или off."
+messaging.fieldCopy.MAX_STATUS_PANEL_DM_MODE.placeholder: "anchor"
+
+messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.label: "Автосоздание панели статуса"
+messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.help: "Автоматически создавать панель статуса при первой активности в чате (true/false, по умолчанию true)."
+messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.placeholder: "true"
