@@ -4,7 +4,7 @@
 
 Минимальный поддерживаемый Core: **>=0.21.4**. Минимальный поддерживаемый Python: **>=3.12** (проверено на Python 3.12 с minimum Core 0.21.4 и Python 3.14 с current Core; Python 3.11 не поддерживается). Точный релизный fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` использует Python 3.12: этот релиз требует Python >=3.11,<3.14. Более поздние baseline/current исходники используют Python 3.14. Изолированный кандидат с минимальным Core прошёл свою полную тестовую suite и проверку совместимости зависимостей 2026-10-13; датированные результаты и ограничения сохранены в [evidence приёмки каталога](specs/20261013-catalog-review-137501_RU.md).
 
-Версия плагина определяется в `plugin.yaml`. Текущая suite собирает **1704 тестов**; `python scripts/check-doc-claims.py` проверяет это число. Collection не означает прохождение тестов и не обновляет историческое evidence кандидатов.
+Версия плагина определяется в `plugin.yaml`. Текущая suite собирает **1721 тестов**; `python scripts/check-doc-claims.py` проверяет это число. Collection не означает прохождение тестов и не обновляет историческое evidence кандидатов.
 
 Ответы агента MAX только с MEDIA markers получают первое имя файла через публичный output hook Core до доставки. Прямая отправка вложений также использует имя файла либо `File`, если имя недоступно; авторские подписи сохраняются. См. [контракты подписей](specs/20261013-media-caption_RU.md). Прямой `hermes send -t max "MEDIA:/path/report.pdf"` и отправка из cron работают напрямую через `StandaloneSendPolicy` на актуальном Core; сопровождающий текст (`report.pdf MEDIA:/path/report.pdf`) требуется только на минимальном Core `0.21.4` без `StandaloneSendPolicy`.
 
@@ -50,9 +50,18 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_SESSIONS_LIMIT` | ❌ | `10` | Количество результатов списка/поиска: целое 1–20; неверное значение даёт 10 с предупреждением |
 | `MAX_SESSIONS_DEFAULT_ALL` | ❌ | `false` | Обычный /sessions показывает все платформы при true; иначе только MAX |
 | `MAX_SESSIONS_RESUME_FULL_TAIL` | ❌ | `true` | Подгружать в чат 2 последних сообщения `user`/`assistant` целиком после выбора сессии в `/sessions` (чанкинг <= 3600 символов, без автоозвучки) |
+| `MAX_DISABLE_LINK_PREVIEW` | ❌ | `false` | Добавлять `disable_link_preview=true` в `POST /messages`, чтобы скрывать карточки предпросмотра ссылок |
+| `MAX_QUIET_HOURS` | ❌ | — | Локальное окно `ЧЧ:ММ-ЧЧ:ММ` (напр. `23:00-08:00`) для отправки сообщений без звука (`notify=false`) |
+| `MAX_RATE_PER_CHAT` | ❌ | `2.0` | Лимит исходящих запросов на чат (req/s); `priority="critical"` обходит per-chat задержку |
+| `MAX_RATE_GLOBAL` | ❌ | `30.0` | Глобальный лимит исходящих запросов по всем чатам (req/s, потолок MAX API) |
+| `MAX_TABLE_CSV_MIN_ROWS` | ❌ | `0` | Прикладывать UTF-8-SIG `.csv` к Markdown-таблицам с числом строк `>= N` (`0` = выкл.) |
 | `MAX_GROUP_POLICY` | ❌ | `allowlist` | Политика групп: `allowlist`, `closed` или `open` |
 | `MAX_WEBHOOK_INSECURE_DEV` | ❌ | `false` | Разрешить webhook без секрета только на loopback в разработке |
 | `MAX_EDIT_THROTTLE` | ❌ | `0.2` | Минимальный интервал между streaming-правками одного сообщения |
+| `MAX_STATUS_PANEL` | ❌ | `false` | Включить закрепляемую/якорную панель статуса сессии с кнопками управления для каждого чата |
+| `MAX_STATUS_PANEL_INTERVAL` | ❌ | `60` | Интервал фонового обновления активных панелей в секундах (`0` = только событийно, `10..86400`) |
+| `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Режим панели в личных чатах (где MAX API не поддерживает pin): `anchor`, `repost` или `off` |
+| `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Автоматически создавать панель при первой активности в чате, когда `MAX_STATUS_PANEL=true` |
 | `MAX_DEDUP_TTL` | ❌ | `300` | TTL дедупликации входящих событий в секундах |
 | `MAX_DEDUP_MAX` | ❌ | `4096` | Максимальное число ключей дедупликации |
 | `MAX_QUEUE_MAXSIZE` | ❌ | `100` | Максимальный размер очереди входящих событий |
@@ -106,10 +115,19 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `sessions_limit` | `MAX_SESSIONS_LIMIT` | Лимит списка и поиска, по умолчанию 10 |
 | `sessions_default_all` | `MAX_SESSIONS_DEFAULT_ALL` | Все платформы по умолчанию, default false |
 | `sessions_resume_full_tail` | `MAX_SESSIONS_RESUME_FULL_TAIL` | Подгружать 2 последних сообщения целиком после переключения `/sessions` (по умолчанию true) |
+| `disable_link_preview` | `MAX_DISABLE_LINK_PREVIEW` | Отключать карточки предпросмотра ссылок (по умолчанию false) |
+| `quiet_hours` | `MAX_QUIET_HOURS` | Локальное окно `ЧЧ:ММ-ЧЧ:ММ` для тихих уведомлений (`notify=false`) |
+| `rate_per_chat` | `MAX_RATE_PER_CHAT` | Лимит исходящих запросов на чат в req/s (по умолчанию 2.0) |
+| `rate_global` | `MAX_RATE_GLOBAL` | Глобальный лимит исходящих запросов в req/s (по умолчанию 30.0) |
+| `table_csv_min_rows` | `MAX_TABLE_CSV_MIN_ROWS` | Минимальное число строк таблицы для экспорта `table-N.csv` (`0` = выкл.) |
 | `home_channel` | `MAX_HOME_CHANNEL` | Получатель cron/send_message |
 | `table_as_image` | `MAX_TABLE_AS_IMAGE` | Рендерить Markdown-таблицы в PNG |
 | `table_layout` | `MAX_TABLE_LAYOUT` | Режим `auto`, `table` или `cards` (по умолчанию `auto`) |
 | `edit_throttle` | `MAX_EDIT_THROTTLE` | Минимальный интервал streaming-правок |
+| `status_panel` | `MAX_STATUS_PANEL` | Включить панель статуса сессии с кнопками для каждого чата |
+| `status_panel_interval` | `MAX_STATUS_PANEL_INTERVAL` | Интервал фонового обновления в секундах (`0` = событийно) |
+| `status_panel_dm_mode` | `MAX_STATUS_PANEL_DM_MODE` | Режим панели в DM (`anchor` / `repost` / `off`) |
+| `status_panel_auto_create` | `MAX_STATUS_PANEL_AUTO_CREATE` | Автосоздание панели при первой активности в чате |
 | `media_ready_attempts` | `MAX_MEDIA_READY_ATTEMPTS` | Число попыток при неготовом вложении (по умолчанию 8, максимум 12) |
 | `media_ready_timeout` | `MAX_MEDIA_READY_TIMEOUT` | Общий бюджет ожидания вложения в секундах (по умолчанию 90, максимум 300) |
 | `dedup_ttl` | `MAX_DEDUP_TTL` | TTL дедупликации входящих событий |

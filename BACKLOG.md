@@ -2,7 +2,7 @@
 
 [Russian version](BACKLOG_RU.md)
 
-Reviewed 2026-12-11 against `11dba23`; GitHub Actions CI run [#48757316388](https://github.com/Realmagnum/hermes-max-integration/actions/runs/48757316388) **passed all jobs** (`test-minimum-core` Python 3.12, `test` Python 3.14, `test-current-core` Hermes v1.0.0 Olympus Python 3.14, `security`, `dependency-audit`, and Ubuntu/Windows/macOS upload portability). Completed items live in [CHANGELOG.md](CHANGELOG.md) and [docs/specs/](docs/specs/).
+Reviewed 2026-12-13 against `b74e50f`; release `v2.12.0` published (`951eca7`, PR [#168171](https://github.com/NousResearch/hermes-agent/pull/168171) opened for Hermes catalog); next-cycle specs (`A26-001–004`, `SQH-001–003`, `RLIM-001–003`, `MTC-001–003`, `RPLY-001–003`) implemented and moved to [CHANGELOG.md](CHANGELOG.md) and [docs/specs/](docs/specs/).
 
 ## Pre-release checklist for v2.12.0
 

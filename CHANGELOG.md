@@ -2,6 +2,14 @@
 
 All notable changes to the hermes-max-integration plugin.
 
+## [Unreleased]
+
+- **MAX API 2026 hardening (`A26-001–004`):** detect `HTTP 200` + `{"success": false}` soft errors across outbound/polling paths, expand forwarded (`forward`) messages into agent context, truncate multipart/inbound filenames to 200 chars preserving extensions, and add `MAX_DISABLE_LINK_PREVIEW`. [A26-001–004](docs/specs/20261213-max-api-2026-hardening.md).
+- **Persistent polling marker & quiet hours (`SQH-001–003`):** persist long-polling `marker` atomically (`0600`, 24h TTL) to `<HERMES_HOME>/max_poll_state.json` after batch processing, and add `MAX_QUIET_HOURS` (`HH:MM-HH:MM`) sending `notify: false` in adapter and standalone/cron paths. [SQH-001–003](docs/specs/20261213-polling-marker-and-quiet-hours.md).
+- **Outbound rate limiter (`RLIM-001–003`):** bounded per-chat (2 req/s) and global (30 req/s) token-bucket limiter (`mixins/rate_limit.py`) with a `priority="critical"` bypass lane for approvals and clarify prompts. [RLIM-001–003](docs/specs/20261213-outbound-rate-limiter.md).
+- **Timed `/mute` & large-table CSV export (`MTC-001–003`):** per-chat timed `/mute 30m|2h|1d` with auto-expiry and `/unmute`, plus optional UTF-8-SIG `.csv` companion export for large Markdown tables (`MAX_TABLE_CSV_MIN_ROWS`). [MTC-001–003](docs/specs/20261213-timed-mute-and-table-csv.md).
+- **Reply-to-session routing (`RPLY-001–003`):** bounded persistent LRU index (`mid -> session_id`) in `mixins/reply_routing.py` offering an owner-bound quick-switch button when replying to a message from another session. [RPLY-001–003](docs/specs/20261213-reply-session-routing.md).
+
 ## [2.12.0] — 2026-12-11
 
 - **Contributors:** special thanks to [@HanenVit](https://github.com/HanenVit) for contributions to bounded media retries (#6), authorized CLI attachments (#9), streaming upload & native OS checks (#10), outbound delivery recovery & voice-after-text (#13), and Pillow table rendering (#14).

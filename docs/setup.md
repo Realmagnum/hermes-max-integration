@@ -4,7 +4,7 @@ See [group access and ID discovery](group-access.md) for trusted/mixed groups an
 
 Minimum supported Core: **>=0.21.4**. Minimum supported Python: **>=3.12** (verified on Python 3.12 with minimum Core 0.21.4 and Python 3.14 with current Core; Python 3.11 is not supported). The exact released fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` uses Python 3.12 because that release requires Python >=3.11,<3.14. Later baseline/current fixtures use Python 3.14. The isolated minimum-Core candidate passed its full suite and dependency compatibility checks on 2026-10-13; the dated results and limits are recorded in [catalog acceptance evidence](specs/20261013-catalog-review-137501.md).
 
-The current suite collects **1704 tests**; `python scripts/check-doc-claims.py` verifies this count. Collection is not a test pass and does not refresh historical candidate evidence.
+The current suite collects **1721 tests**; `python scripts/check-doc-claims.py` verifies this count. Collection is not a test pass and does not refresh historical candidate evidence.
 
 MAX agent replies containing only MEDIA markers receive the first filename through the public Core output hook before delivery. Direct attachment sends also use a filename, or `File` when unavailable; authored captions are preserved. See [caption contracts](specs/20261013-media-caption.md). Direct `hermes send -t max "MEDIA:/path/report.pdf"` and cron delivery work out of the box via `StandaloneSendPolicy` on current Core; only legacy Core `0.21.4` without `StandaloneSendPolicy` still requires accompanying text (`report.pdf MEDIA:/path/report.pdf`).
 
@@ -50,9 +50,18 @@ Expect `handler=plugin`, `reason=owner_picker_ready`, `dispatch_matches_policy=t
 | `MAX_SESSIONS_LIMIT` | ❌ | `10` | List/search count: integer 1–20; invalid values use 10 with a warning |
 | `MAX_SESSIONS_DEFAULT_ALL` | ❌ | `false` | Plain /sessions lists all platforms when true; otherwise MAX only |
 | `MAX_SESSIONS_RESUME_FULL_TAIL` | ❌ | `true` | Replay last 2 full user/assistant messages after `/sessions` button switch (chunked <= 3600 chars, no auto-TTS) |
+| `MAX_DISABLE_LINK_PREVIEW` | ❌ | `false` | Append `disable_link_preview=true` to outbound `POST /messages` to suppress URL preview cards |
+| `MAX_QUIET_HOURS` | ❌ | — | Local `HH:MM-HH:MM` window (e.g. `23:00-08:00`) sending messages with `notify=false` |
+| `MAX_RATE_PER_CHAT` | ❌ | `2.0` | Per-chat outbound rate limit (req/s); `priority="critical"` bypasses per-chat pacing |
+| `MAX_RATE_GLOBAL` | ❌ | `30.0` | Global outbound rate limit across all chats (req/s, MAX API ceiling) |
+| `MAX_TABLE_CSV_MIN_ROWS` | ❌ | `0` | Export UTF-8-SIG `.csv` companion file when a Markdown table has `>= N` data rows (`0` = off) |
 | `MAX_GROUP_POLICY` | ❌ | `allowlist` | Group policy: `allowlist`, `closed` or `open` |
 | `MAX_WEBHOOK_INSECURE_DEV` | ❌ | `false` | Allow a secretless webhook only on loopback for development |
 | `MAX_EDIT_THROTTLE` | ❌ | `0.2` | Minimum interval between streaming edits of one message |
+| `MAX_STATUS_PANEL` | ❌ | `false` | Enable per-chat pinned/anchored session status panel with quick-action buttons |
+| `MAX_STATUS_PANEL_INTERVAL` | ❌ | `60` | Periodic refresh interval in seconds for active status panels (`0` = event-only, `10..86400`) |
+| `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Status panel mode in DM chats where MAX API has no pin: `anchor`, `repost`, or `off` |
+| `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Automatically create the status panel on first chat activity when `MAX_STATUS_PANEL=true` |
 | `MAX_DEDUP_TTL` | ❌ | `300` | Incoming-event deduplication TTL in seconds |
 | `MAX_DEDUP_MAX` | ❌ | `4096` | Maximum number of deduplication keys |
 | `MAX_QUEUE_MAXSIZE` | ❌ | `100` | Maximum incoming-event queue size |
@@ -106,10 +115,19 @@ YAML keys are promoted to adapter `extra`; environment values take precedence.
 | `sessions_limit` | `MAX_SESSIONS_LIMIT` | List/search count, default 10 |
 | `sessions_default_all` | `MAX_SESSIONS_DEFAULT_ALL` | All platforms by default, default false |
 | `sessions_resume_full_tail` | `MAX_SESSIONS_RESUME_FULL_TAIL` | Replay last 2 full user/assistant messages after `/sessions` switch (default true) |
+| `disable_link_preview` | `MAX_DISABLE_LINK_PREVIEW` | Suppress URL preview cards on outbound messages (default false) |
+| `quiet_hours` | `MAX_QUIET_HOURS` | Local `HH:MM-HH:MM` silent-push window (`notify=false`) |
+| `rate_per_chat` | `MAX_RATE_PER_CHAT` | Per-chat outbound rate limit in req/s (default 2.0) |
+| `rate_global` | `MAX_RATE_GLOBAL` | Global outbound rate limit in req/s (default 30.0) |
+| `table_csv_min_rows` | `MAX_TABLE_CSV_MIN_ROWS` | Minimum data rows to also attach `table-N.csv` (`0` = off) |
 | `home_channel` | `MAX_HOME_CHANNEL` | cron/send_message target |
 | `table_as_image` | `MAX_TABLE_AS_IMAGE` | Render markdown tables as PNG |
 | `table_layout` | `MAX_TABLE_LAYOUT` | Table layout: `auto`, `table`, or `cards` (default `auto`) |
 | `edit_throttle` | `MAX_EDIT_THROTTLE` | Minimum streaming-edit interval |
+| `status_panel` | `MAX_STATUS_PANEL` | Enable per-chat session status panel with quick-action buttons |
+| `status_panel_interval` | `MAX_STATUS_PANEL_INTERVAL` | Periodic refresh interval in seconds (`0` = event-only) |
+| `status_panel_dm_mode` | `MAX_STATUS_PANEL_DM_MODE` | DM panel mode (`anchor` / `repost` / `off`) |
+| `status_panel_auto_create` | `MAX_STATUS_PANEL_AUTO_CREATE` | Auto-create panel on first chat activity |
 | `media_ready_attempts` | `MAX_MEDIA_READY_ATTEMPTS` | Maximum attachment-not-ready send attempts (default 8, cap 12) |
 | `media_ready_timeout` | `MAX_MEDIA_READY_TIMEOUT` | Overall attachment-readiness budget in seconds (default 90, cap 300) |
 | `dedup_ttl` | `MAX_DEDUP_TTL` | Incoming-event deduplication TTL |

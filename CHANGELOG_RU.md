@@ -2,6 +2,14 @@
 
 Значимые изменения плагина hermes-max-integration.
 
+## [Unreleased]
+
+- **Защита под MAX API 2026 (`A26-001–004`):** детектирование `HTTP 200` + `{"success": false}` на исходящих и polling-путях, разворачивание пересланных (`forward`) сообщений в контекст агента, обрезка имён файлов до 200 символов с сохранением расширения и параметр `MAX_DISABLE_LINK_PREVIEW`. [A26-001–004](docs/specs/20261213-max-api-2026-hardening_RU.md).
+- **Персистентный `marker` polling и тихие часы (`SQH-001–003`):** атомарное сохранение `marker` long polling (`0600`, TTL 24ч) в `<HERMES_HOME>/max_poll_state.json` после обработки батча и параметр `MAX_QUIET_HOURS` (`ЧЧ:ММ-ЧЧ:ММ`) для `notify: false` в адаптере и standalone/cron. [SQH-001–003](docs/specs/20261213-polling-marker-and-quiet-hours_RU.md).
+- **Исходящий rate-limiter (`RLIM-001–003`):** ограниченный per-chat (2 req/s) и глобальный (30 req/s) token-bucket лимитер (`mixins/rate_limit.py`) с приоритетным каналом `priority="critical"` для approvals и clarify. [RLIM-001–003](docs/specs/20261213-outbound-rate-limiter_RU.md).
+- **Таймерный `/mute` и CSV-экспорт больших таблиц (`MTC-001–003`):** per-chat `/mute 30m|2h|1d` с автоистечением и `/unmute`, а также опциональный UTF-8-SIG `.csv` для больших Markdown-таблиц (`MAX_TABLE_CSV_MIN_ROWS`). [MTC-001–003](docs/specs/20261213-timed-mute-and-table-csv_RU.md).
+- **Reply-маршрутизация сессий (`RPLY-001–003`):** персистентный LRU-индекс (`mid -> session_id`) в `mixins/reply_routing.py` с owner-bound кнопкой быстрого переключения при реплае на сообщение из другой сессии. [RPLY-001–003](docs/specs/20261213-reply-session-routing_RU.md).
+
 ## [2.12.0] — 2026-12-11
 
 - **Контрибьюторы:** отдельная благодарность [@HanenVit](https://github.com/HanenVit) за вклад в ретраи `attachment.not.ready` (#6), CLI-вложения (#9), потоковую загрузку и проверки переносимости (#10), восстановление исходящей доставки и `voice-after-text` (#13), а также улучшение рендера таблиц Pillow (#14).
