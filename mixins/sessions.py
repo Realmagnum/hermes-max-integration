@@ -340,6 +340,8 @@ class SessionsMixin(MaxBaseMixin):
             first = last = role = ""
             tail = []
         await self._remove_picker_message(scoped_chat, message_id, "✅ Сессия выбрана")
+        if hasattr(self, "_active_chat_session"):
+            self._active_chat_session[scoped_chat] = session_id
         event = self._session_resume_event(scoped_chat, user_id, session_id, interaction_id)
 
         try:

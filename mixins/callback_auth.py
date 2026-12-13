@@ -38,7 +38,7 @@ from .base import MaxBaseMixin
 logger = logging.getLogger(__name__)
 
 #: Interaction kinds that keep bound state in ``_pending_interactions``.
-INTERACTION_KINDS = ("exec", "sc", "clarify", "session")
+INTERACTION_KINDS = ("exec", "sc", "clarify", "session", "rply")
 
 #: How long a prompt's buttons stay usable. Nothing legitimate resolves an
 #: approval/clarify card after this window; keeping state forever just widens

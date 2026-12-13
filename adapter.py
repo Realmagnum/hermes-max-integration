@@ -191,6 +191,7 @@ from .mixins.models import (
     ModelPickerMixin,
 )
 from .mixins.rate_limit import OutboundRateLimiter
+from .mixins.reply_routing import ReplySessionIndex
 from .mixins.sessions import SessionsMixin
 from .mixins.standalone import (  # noqa: F401 — re-export (tests use adapter._standalone_get_token)
     _standalone_get_token,
@@ -913,6 +914,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if self._quiet_hours_raw and self._quiet_hours_window is None:
             logger.warning("MAX: invalid MAX_QUIET_HOURS=%r (expected HH:MM-HH:MM); ignoring", self._quiet_hours_raw)
         self._poll_state_path: Path = AUDIO_CACHE_DIR.parent / "max_poll_state.json"
+        self._reply_sessions = ReplySessionIndex(AUDIO_CACHE_DIR.parent / "max_reply_sessions.json")
+        self._active_chat_session: dict[str, str] = {}
         self._rate_limiter = OutboundRateLimiter(
             per_chat_rate=_coerce_float(
                 os.getenv("MAX_RATE_PER_CHAT") if "MAX_RATE_PER_CHAT" in os.environ else extra.get("rate_per_chat"),
@@ -2159,6 +2162,19 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         self._remember_interaction_owner(
             session_key=session_key, chat_id=scoped_chat_id, user_id=user_id,
         )
+        # RPLY-002: if replying to a message from a different session, offer quick-switch button.
+        link_obj = message.get("link")
+        if isinstance(link_obj, dict) and str(link_obj.get("type") or "").strip().lower() == "reply":
+            link_msg = link_obj.get("message") if isinstance(link_obj.get("message"), dict) else {}
+            link_body = link_msg.get("body") if isinstance(link_msg.get("body"), dict) else {}
+            replied_mid = str(
+                link_obj.get("mid")
+                or link_body.get("mid")
+                or link_msg.get("mid")
+                or ""
+            ).strip()
+            if replied_mid:
+                await self._maybe_offer_reply_session_switch(scoped_chat_id, user_id, replied_mid)
         self._schedule_status_panel_refresh(scoped_chat_id)
 
         return MessageEvent(
@@ -3173,6 +3189,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if len(chunks) > 1:
             logger.info("MAX: split outbound message into %s chunks for %s", len(chunks), chat_id)
         if last_result is not None and last_result.success:
+            if last_result.message_id:
+                sid = str((metadata or {}).get("session_id") or self._active_chat_session.get(chat_id) or "").strip()
+                if sid:
+                    self._active_chat_session[chat_id] = sid
+                    self._reply_sessions.record(last_result.message_id, sid, chat_id)
             self._schedule_voice_after_text(chat_id, content, reply_to, allowed=voice_after_text)
             self._schedule_status_panel_refresh(chat_id, count_outbound=True)
         return last_result or SendResult(success=False, error="No content to send")
@@ -3754,9 +3775,66 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return await self._handle_panel_callback(data, user_id, scoped_chat_id, message_id)
         elif prefix == "panel_appr":
             return await self._handle_panel_approval_callback(data, user_id, scoped_chat_id, message_id)
+        elif prefix == "rply":
+            return await self._handle_reply_switch_callback(data, user_id, scoped_chat_id, message_id)
         else:
             logger.warning("MAX: unknown callback prefix: %s", prefix)
             return None
+
+    async def _maybe_offer_reply_session_switch(
+        self, scoped_chat: str, user_id: str, replied_mid: str,
+    ) -> None:
+        """RPLY-002: offer an owner-bound button to switch when replying to another session's message."""
+        if not self._cross_session or not self._cross_session_allowed(user_id):
+            return
+        entry = self._reply_sessions.lookup(replied_mid)
+        if not entry:
+            return
+        target_sid = str(entry.get("session_id") or "")
+        active_sid = self._active_chat_session.get(scoped_chat, "")
+        if not target_sid or not active_sid or target_sid == active_sid:
+            return
+        import uuid as _uuid
+
+        iid = _uuid.uuid4().hex[:12]
+        short_sid = target_sid[:12]
+        keyboard = [[{
+            "type": "callback",
+            "text": f"↩️ Переключиться на сессию {short_sid}",
+            "payload": f"rply:{iid}:switch",
+        }]]
+        res = await self._post_interactive(
+            scoped_chat,
+            f"💡 Вы ответили на сообщение из другой сессии (`{short_sid}`).",
+            keyboard,
+        )
+        if res.success and res.message_id:
+            rec = self._register_interaction(
+                "rply", iid,
+                owner_user_id=str(user_id), chat_id=scoped_chat, message_id=res.message_id,
+            )
+            rec["target_session_id"] = target_sid
+
+    async def _handle_reply_switch_callback(
+        self, data: str, user_id: str, scoped_chat: str, message_id: str = "",
+    ) -> MessageEvent | None:
+        """RPLY-002: handle owner-bound quick-switch callback from a cross-session reply."""
+        parts = data.split(":")
+        if len(parts) != 3 or parts[2] != "switch" or not self._cross_session_allowed(user_id):
+            return None
+        iid = parts[1]
+        rec, _reason = self._consume_interaction(
+            "rply", iid, user_id=user_id, chat_id=scoped_chat, message_id=message_id,
+        )
+        if rec is None:
+            return None
+        target_sid = str(rec.get("target_session_id") or "")
+        if not target_sid:
+            return None
+        if message_id:
+            await self.delete_message(scoped_chat, message_id)
+        self._active_chat_session[scoped_chat] = target_sid
+        return self._session_resume_event(scoped_chat, user_id, target_sid, iid)
 
     async def _handle_exec_callback(
         self, data: str, user_id: str, raw_payload: dict[str, Any],
