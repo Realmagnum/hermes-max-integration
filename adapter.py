@@ -176,6 +176,7 @@ from .mixins.base import (
     _http_body_snippet,
     _is_retryable_http_status,
     check_max_json_response,
+    parse_quiet_hours,
     truncate_filename,
 )
 from .mixins.buttons import ButtonsMixin
@@ -891,6 +892,16 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             else extra.get("disable_link_preview", False),
             False,
         )
+        raw_quiet = (
+            os.getenv("MAX_QUIET_HOURS")
+            if "MAX_QUIET_HOURS" in os.environ
+            else extra.get("quiet_hours", "")
+        )
+        self._quiet_hours_raw: str = str(raw_quiet or "").strip()
+        self._quiet_hours_window = parse_quiet_hours(self._quiet_hours_raw)
+        if self._quiet_hours_raw and self._quiet_hours_window is None:
+            logger.warning("MAX: invalid MAX_QUIET_HOURS=%r (expected HH:MM-HH:MM); ignoring", self._quiet_hours_raw)
+        self._poll_state_path: Path = AUDIO_CACHE_DIR.parent / "max_poll_state.json"
 
         # Cross-platform session commands expose sessions from other
         # platforms, so they are an explicit opt-in and owner-only (SEC-05).
@@ -1676,6 +1687,39 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         logger.info("MAX: long polling started")
         return True
 
+    def _load_poll_marker(self, max_age_seconds: float = 86400.0) -> int:
+        """SQH-001: restore persisted long-polling marker if fresh (<24h)."""
+        path = getattr(self, "_poll_state_path", None)
+        if not path or not path.is_file():
+            return 0
+        try:
+            payload = _json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                return 0
+            saved_at = float(payload.get("saved_at", 0.0))
+            marker = int(payload.get("marker", 0))
+            if marker > 0 and (time.time() - saved_at) <= max_age_seconds:
+                return marker
+        except Exception:  # noqa: BLE001 — corrupt state file must never block polling
+            logger.debug("MAX: ignoring unreadable poll state file %s", path)
+        return 0
+
+    def _save_poll_marker(self, marker: int) -> None:
+        """SQH-001: atomically persist long-polling marker (0600 on POSIX)."""
+        path = getattr(self, "_poll_state_path", None)
+        if not path or marker <= 0:
+            return
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+            data = _json.dumps({"marker": int(marker), "saved_at": time.time()})
+            tmp.write_text(data, encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except Exception:  # noqa: BLE001 — persistence failure must not stop polling
+            logger.debug("MAX: failed to persist poll marker to %s", path)
+
     async def _poll_loop(self) -> None:
         """Long poll /updates with marker-based pagination.
 
@@ -1688,7 +1732,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         so the supervisor can surface it instead of seeing a live adapter
         that can never receive anything.
         """
-        last_marker = 0
+        last_marker = self._load_poll_marker()
         errs = 0
         while not self._stop.is_set():
             try:
@@ -1703,8 +1747,9 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                         if event is not None:
                             self._enqueue_event(event)
                     marker = data.get("marker", 0)
-                    if marker:
+                    if marker and marker != last_marker:
                         last_marker = marker
+                        self._save_poll_marker(last_marker)
                     errs = 0
                 elif resp.status_code == 401:
                     logger.error(
@@ -2908,7 +2953,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
             body: dict[str, Any] = {
                 "text": text,
-                "notify": True,
+                "notify": not self._is_quiet_hours(),
             }
             if not plain_main:
                 body["format"] = "markdown"
@@ -3846,6 +3891,7 @@ def _env_enablement() -> dict | None:
         "MAX_WEBHOOK_URL": "webhook_url",
         "MAX_GROUP_POLICY": "group_policy",
         "MAX_TABLE_LAYOUT": "table_layout",
+        "MAX_QUIET_HOURS": "quiet_hours",
     }
     for env_name, key in str_vars.items():
         value = get_max_secret(env_name) if env_name == "MAX_WEBHOOK_SECRET" else os.getenv(env_name, "").strip()
@@ -3927,6 +3973,7 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "sessions_default_all": "MAX_SESSIONS_DEFAULT_ALL",
         "sessions_resume_full_tail": "MAX_SESSIONS_RESUME_FULL_TAIL",
         "disable_link_preview": "MAX_DISABLE_LINK_PREVIEW",
+        "quiet_hours": "MAX_QUIET_HOURS",
         "table_as_image": "MAX_TABLE_AS_IMAGE",
         "table_layout": "MAX_TABLE_LAYOUT",
         "status_panel": "MAX_STATUS_PANEL",

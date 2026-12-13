@@ -95,3 +95,7 @@ messaging.fieldCopy.MAX_STATUS_PANEL_DM_MODE.placeholder: "anchor"
 messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.label: "Автосоздание панели статуса"
 messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.help: "Автоматически создавать панель статуса при первой активности в чате (true/false, по умолчанию true)."
 messaging.fieldCopy.MAX_STATUS_PANEL_AUTO_CREATE.placeholder: "true"
+
+messaging.fieldCopy.MAX_QUIET_HOURS.label: "Тихие часы (без звука)"
+messaging.fieldCopy.MAX_QUIET_HOURS.help: "Локальное окно ЧЧ:ММ-ЧЧ:ММ (напр. 23:00-08:00), в которое сообщения уходят с notify=false. Пусто = выключено."
+messaging.fieldCopy.MAX_QUIET_HOURS.placeholder: "23:00-08:00"

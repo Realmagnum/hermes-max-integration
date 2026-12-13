@@ -15,7 +15,12 @@ except (ImportError, ValueError):
     from ssl_support import get_max_ssl_context
 from ..credential_support import get_max_secret
 from ..media_caption import media_caption
-from .base import _message_recipient_params
+from .base import (
+    _message_recipient_params,
+    check_max_json_response,
+    is_quiet_now,
+    parse_quiet_hours,
+)
 from .media_diagnostics import MediaOperation, media_begin, media_event
 from .media_readiness import readiness_settings, send_ready_attachment
 from .media_upload import _ALLOWED_UPLOAD_HOSTS
@@ -42,14 +47,17 @@ async def _send_max_message(pconfig: PlatformConfig, chat_id: str, message: str)
         return SendResult(success=False, error="MAX_BOT_TOKEN not configured")
 
     params = _message_recipient_params(chat_id)
-    body = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown"}
+    extra = getattr(pconfig, "extra", {}) or {}
+    quiet_raw = os.getenv("MAX_QUIET_HOURS", "") or str(extra.get("quiet_hours") or "")
+    notify = not is_quiet_now(parse_quiet_hours(quiet_raw))
+    body = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown", "notify": notify}
     headers = {"Authorization": token, "Content-Type": "application/json"}
 
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0), verify=get_max_ssl_context()) as client:
             resp = await client.post(f"{MAX_API_BASE}/messages", params=params, json=body, headers=headers)
             resp.raise_for_status()
-            data = resp.json()
+            data = check_max_json_response(resp.json())
             return SendResult(
                 success=True,
                 message_id=str(data.get("message", {}).get("message_id", "")),

@@ -2,11 +2,45 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent
+
+_QUIET_HOURS_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})\s*$")
+
+
+def parse_quiet_hours(raw: str | None) -> tuple[int, int] | None:
+    """Parse ``HH:MM-HH:MM`` into ``(start_minute, end_minute)`` in ``0..1439``."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    m = _QUIET_HOURS_RE.match(text)
+    if not m:
+        return None
+    sh, sm, eh, em = (int(g) for g in m.groups())
+    if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 23 and 0 <= em <= 59):
+        return None
+    start_min = sh * 60 + sm
+    end_min = eh * 60 + em
+    if start_min == end_min:
+        return None
+    return (start_min, end_min)
+
+
+def is_quiet_now(window: tuple[int, int] | None, now: datetime | None = None) -> bool:
+    """Return True if *now* (local time by default) falls inside *window*."""
+    if not window:
+        return False
+    start_min, end_min = window
+    dt = now if now is not None else datetime.now(tz=UTC).astimezone()
+    current = dt.hour * 60 + dt.minute
+    if start_min < end_min:
+        return start_min <= current < end_min
+    return current >= start_min or current < end_min
 
 
 class MaxApiResponseError(RuntimeError):
@@ -113,6 +147,10 @@ class MaxBaseMixin(BasePlatformAdapter):
         if force or getattr(self, "_disable_link_preview", False):
             return {**params, "disable_link_preview": "true"}
         return params
+
+    def _is_quiet_hours(self, now: datetime | None = None) -> bool:
+        """Return True when quiet hours are active and push notifications should be muted."""
+        return is_quiet_now(getattr(self, "_quiet_hours_window", None), now=now)
 
     def _remember_dm(self, chat_id: str | int | None, user_id: str | int | None) -> None:
         """Record bidirectional mapping between MAX DM chat_id and user_id.

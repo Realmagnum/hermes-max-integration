@@ -116,6 +116,9 @@ optional_env:
   - name: MAX_DISABLE_LINK_PREVIEW
     description: "Disable link preview cards on outbound MAX messages via disable_link_preview=true query parameter (true/false, default: false)"
     prompt: "Disable link previews (true/false)"
+  - name: MAX_QUIET_HOURS
+    description: "Silence outbound push notifications (notify=false) during local HH:MM-HH:MM window, e.g. 23:00-08:00 (empty = disabled)"
+    prompt: "Quiet hours window (e.g. 23:00-08:00)"
 
 # Typed settings schema for `hermes plugins config max-platform` (Hermes v1.0.0+).
 config_schema:
@@ -194,3 +197,8 @@ config_schema:
     default: false
     required: false
     description: "Disable URL preview cards on outbound MAX messages"
+  quiet_hours:
+    type: str
+    default: ""
+    required: false
+    description: "Local HH:MM-HH:MM window during which outbound messages send with notify=false (e.g. 23:00-08:00)"
