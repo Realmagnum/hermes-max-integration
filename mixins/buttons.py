@@ -118,6 +118,8 @@ class ButtonsMixin(MaxBaseMixin):
     async def _post_interactive(
         self, chat_id: str, text: str, buttons: list[list[dict[str, str]]],
         reply_to: str | None = None,
+        *,
+        priority: str = "normal",
     ) -> SendResult:
         """Send a message with inline keyboard buttons.
 
@@ -145,6 +147,9 @@ class ButtonsMixin(MaxBaseMixin):
 
         client = self._http_client
         try:
+            limiter = getattr(self, "_rate_limiter", None)
+            if limiter is not None:
+                await limiter.acquire(chat_id, priority=priority)
             client = await self._ensure_http_client()
             resp = await client.post(
                 f"{MAX_API_BASE}/messages", params=params, json=body,
@@ -165,6 +170,8 @@ class ButtonsMixin(MaxBaseMixin):
 
     async def _edit_interactive(
         self, chat_id: str, message_id: str, text: str, buttons: list[list[dict[str, str]]],
+        *,
+        priority: str = "normal",
     ) -> SendResult:
         """Edit an existing interactive message in place with updated text and inline keyboard."""
         if not self._http_client or not message_id:
@@ -180,6 +187,9 @@ class ButtonsMixin(MaxBaseMixin):
         }
         client = self._http_client
         try:
+            limiter = getattr(self, "_rate_limiter", None)
+            if limiter is not None:
+                await limiter.acquire(chat_id, priority=priority)
             client = await self._ensure_http_client()
             resp = await client.put(
                 f"{MAX_API_BASE}/messages",
@@ -275,6 +285,7 @@ class ButtonsMixin(MaxBaseMixin):
         result = await self._post_interactive(
             prompt.chat_id, prompt.text, rows,
             reply_to=(prompt.metadata or {}).get("reply_to_message_id"),
+            priority="critical",
         )
         if result.success:
             record = self._register_interaction(

@@ -189,6 +189,7 @@ from .mixins.models import (
     MODEL_PICKER_TTL_SECONDS,  # noqa: F401 — re-export (tests use adapter.MODEL_PICKER_TTL_SECONDS)
     ModelPickerMixin,
 )
+from .mixins.rate_limit import OutboundRateLimiter
 from .mixins.sessions import SessionsMixin
 from .mixins.standalone import (  # noqa: F401 — re-export (tests use adapter._standalone_get_token)
     _standalone_get_token,
@@ -902,6 +903,18 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if self._quiet_hours_raw and self._quiet_hours_window is None:
             logger.warning("MAX: invalid MAX_QUIET_HOURS=%r (expected HH:MM-HH:MM); ignoring", self._quiet_hours_raw)
         self._poll_state_path: Path = AUDIO_CACHE_DIR.parent / "max_poll_state.json"
+        self._rate_limiter = OutboundRateLimiter(
+            per_chat_rate=_coerce_float(
+                os.getenv("MAX_RATE_PER_CHAT") if "MAX_RATE_PER_CHAT" in os.environ else extra.get("rate_per_chat"),
+                2.0,
+                minimum=0.0,
+            ),
+            global_rate=_coerce_float(
+                os.getenv("MAX_RATE_GLOBAL") if "MAX_RATE_GLOBAL" in os.environ else extra.get("rate_global"),
+                30.0,
+                minimum=0.0,
+            ),
+        )
 
         # Cross-platform session commands expose sessions from other
         # platforms, so they are an explicit opt-in and owner-only (SEC-05).
@@ -2969,6 +2982,9 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
             client = None
             try:
+                limiter = getattr(self, "_rate_limiter", None)
+                if limiter is not None:
+                    await limiter.acquire(chat_id, priority="normal")
                 # A transport failure on a previous send marks the client as
                 # broken; this rebuilds it before the request goes out.
                 client = await self._ensure_http_client()
