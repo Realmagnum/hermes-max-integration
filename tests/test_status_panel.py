@@ -7,9 +7,9 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from gateway.config import PlatformConfig
 
 import adapter
-from gateway.config import PlatformConfig
 
 STATUS_PANEL_REPOST_THRESHOLD = 8
 
@@ -416,3 +416,49 @@ class TestStatusPanelCallbacksAndCommands:
         assert await a._set_bot_commands() is True
         cmds = a._http_client.patch.await_args.kwargs["json"]["commands"]
         assert any(c["name"] == "panel" for c in cmds)
+
+    @pytest.mark.asyncio
+    async def test_repost_preserves_old_panel_when_post_fails(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        await a.ensure_status_panel("user:42")
+        assert a._status_panels["user:42"]["message_id"] == "mid-panel-1"
+
+        fail_res = MagicMock(success=False, message_id=None)
+        a._post_interactive = AsyncMock(return_value=fail_res)
+        a.delete_message = AsyncMock()
+        ok = await a.ensure_status_panel("user:42", force=True, repin=True)
+        assert ok is False
+        a.delete_message.assert_not_awaited()
+        assert a._status_panels["user:42"]["message_id"] == "mid-panel-1"
+
+    @pytest.mark.asyncio
+    async def test_pin_chat_message_soft_error_returns_false(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        soft_err = MagicMock()
+        soft_err.status_code = 200
+        soft_err.json.return_value = {"code": "attachment.denied", "message": "forbidden"}
+        a._http_client.put = AsyncMock(return_value=soft_err)
+        assert await a._pin_chat_message("user:42", "mid-1") is False
+
+    def test_prune_expired_approval_pickers_and_cap(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        a._panel_approval_pickers["expired"] = {"expires_at": 1.0}
+        for i in range(260):
+            a._panel_approval_pickers[f"k{i}"] = {"expires_at": 10**12}
+        a._prune_expired_approval_pickers(now=100.0)
+        assert "expired" not in a._panel_approval_pickers
+        assert len(a._panel_approval_pickers) == 255
+
+    @pytest.mark.asyncio
+    async def test_group_panel_admin_guard_blocks_non_owner(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        a._cross_session_users = {"42"}
+        a.send = AsyncMock()
+        await a.ensure_status_panel("chat:100")
+
+        await a._handle_panel_command("/panel off", "chat:100", "99")
+        assert a._status_panels["chat:100"]["enabled"] is True
+        a.send.assert_awaited()
+
+        ev = await a._on_callback(_cb_update("panel:approval", user_id=99, chat_id=100, chat_type="chat", mid="mid-panel-1"))
+        assert ev is None

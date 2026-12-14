@@ -9,13 +9,13 @@ import re
 import tempfile
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from .base import MaxBaseMixin
+from .base import MaxBaseMixin, check_max_json_response
 
 logger = logging.getLogger(__name__)
 
@@ -288,8 +288,8 @@ class StatusPanelMixin(MaxBaseMixin):
                 )
                 if isinstance(resolved_len, int) and resolved_len > 0:
                     context_total = resolved_len
-            except Exception:  # noqa: BLE001 — optional Core helper
-                pass
+            except Exception as exc:  # noqa: BLE001 — optional Core helper
+                logger.debug("[max:panel] pending approval lookup failed: %s", exc)
 
         return {
             "session_id": session_id,
@@ -373,7 +373,7 @@ class StatusPanelMixin(MaxBaseMixin):
         hash_input = "\n".join(semantic_lines) + json.dumps(buttons, sort_keys=True, ensure_ascii=False)
         content_hash = hashlib.sha256(hash_input.encode("utf-8")).hexdigest()[:16]
 
-        stamp = now_str or datetime.now().strftime("%H:%M")
+        stamp = now_str or datetime.now(tz=UTC).astimezone().strftime("%H:%M")
         text = "\n".join([*semantic_lines, f"🕒 Обновлено: `{stamp}`"])[:MAX_MESSAGE_LENGTH]
         return text, buttons, content_hash
 
@@ -401,6 +401,8 @@ class StatusPanelMixin(MaxBaseMixin):
                 timeout=httpx.Timeout(10.0),
             )
             if resp.status_code == 200:
+                data = resp.json() if hasattr(resp, "json") else {}
+                check_max_json_response(data)
                 return True
             if scoped_chat not in self._status_panel_pin_warned:
                 self._status_panel_pin_warned.add(scoped_chat)
@@ -489,12 +491,6 @@ class StatusPanelMixin(MaxBaseMixin):
                 # Edit failed (e.g. deleted or too old) — fall through to recreate.
                 logger.debug("MAX: status panel edit failed for %s (%s); recreating", scoped_chat, existing_mid)
 
-            if existing_mid and should_repost:
-                try:
-                    await self.delete_message(scoped_chat, existing_mid)
-                except Exception:  # noqa: BLE001 — best-effort cleanup
-                    pass
-
             post_res = await self._post_interactive(scoped_chat, text, buttons)
             if not post_res.success or not post_res.message_id:
                 return False
@@ -508,6 +504,11 @@ class StatusPanelMixin(MaxBaseMixin):
             entry["last_updated_at"] = now
             entry["messages_since_panel"] = 0
             self._save_status_panels()
+            if existing_mid and should_repost and existing_mid != new_mid:
+                try:
+                    await self.delete_message(scoped_chat, existing_mid)
+                except Exception as exc:  # noqa: BLE001 — best-effort cleanup
+                    logger.debug("[max:panel] failed to delete old panel %s: %s", existing_mid, exc)
             return True
 
     # ── Background refresh & scheduling ──────────────────────────────────
@@ -650,12 +651,34 @@ class StatusPanelMixin(MaxBaseMixin):
         res = await self._post_interactive(scoped_chat, text, buttons)
         if res.success and res.message_id:
             now = time.monotonic()
+            self._prune_expired_approval_pickers(now)
             self._panel_approval_pickers[interaction_id] = {
                 "owner_user_id": str(user_id),
                 "chat_id": scoped_chat,
                 "message_id": str(res.message_id),
                 "expires_at": now + APPROVAL_PICKER_TTL_SECONDS,
             }
+
+    def _prune_expired_approval_pickers(self, now: float | None = None) -> None:
+        """Remove expired approval pickers and cap total in-flight entries at 256."""
+        cur = time.monotonic() if now is None else now
+        expired = [k for k, v in self._panel_approval_pickers.items() if cur >= float(v.get("expires_at") or 0)]
+        for k in expired:
+            self._panel_approval_pickers.pop(k, None)
+        while len(self._panel_approval_pickers) >= 256:
+            oldest = next(iter(self._panel_approval_pickers), None)
+            if oldest is None:
+                break
+            self._panel_approval_pickers.pop(oldest, None)
+
+    def _panel_admin_allowed(self, scoped_chat: str, user_id: str) -> bool:
+        """In group chats, restrict destructive/admin panel actions to allowed users if configured."""
+        if not scoped_chat.startswith("chat:"):
+            return True
+        allowed = getattr(self, "_cross_session_users", None)
+        if not allowed:
+            return True
+        return str(user_id) in allowed
 
     async def _handle_panel_approval_callback(
         self,
@@ -739,6 +762,9 @@ class StatusPanelMixin(MaxBaseMixin):
             return self._panel_command_event(scoped_chat, user_id, "/reasoning")
 
         if action == "approval":
+            if not self._panel_admin_allowed(scoped_chat, user_id):
+                await self.send(scoped_chat, "⛔ Управление апрувами в групповом чате доступно только администратору.", voice_after_text=False)
+                return None
             await self._post_panel_approval_picker(scoped_chat, user_id)
             return None
 
@@ -755,9 +781,12 @@ class StatusPanelMixin(MaxBaseMixin):
 
     async def _handle_panel_command(self, text: str, scoped_chat: str, user_id: str = "") -> None:
         """Handle `/panel [on|off|refresh|repin]` locally for the current chat."""
-        del user_id
         args = text.split()
         sub = args[1].strip().lower() if len(args) >= 2 else "refresh"
+
+        if sub in {"off", "repin"} and not self._panel_admin_allowed(scoped_chat, user_id):
+            await self.send(scoped_chat, "⛔ Эта команда панели в групповом чате доступна только администратору.", voice_after_text=False)
+            return
 
         if sub == "off":
             entry = self._status_panels.get(scoped_chat)
@@ -770,8 +799,8 @@ class StatusPanelMixin(MaxBaseMixin):
                 if old_mid:
                     try:
                         await self.delete_message(scoped_chat, old_mid)
-                    except Exception:  # noqa: BLE001 — best-effort cleanup
-                        pass
+                    except Exception as exc:  # noqa: BLE001 — best-effort cleanup
+                        logger.debug("[max:panel] failed to delete panel %s: %s", old_mid, exc)
             else:
                 self._status_panels[scoped_chat] = {
                     "message_id": "",
@@ -783,22 +812,23 @@ class StatusPanelMixin(MaxBaseMixin):
                     "messages_since_panel": 0,
                 }
                 self._save_status_panels()
-            await self.send(scoped_chat, "📌 Панель статуса отключена для этого чата.")
+            await self.send(scoped_chat, "📌 Панель статуса отключена для этого чата.", voice_after_text=False)
             return
 
         if sub == "repin":
             ok = await self.ensure_status_panel(scoped_chat, force=True, repin=True, explicit=True)
             if not ok:
-                await self.send(scoped_chat, "⚠️ Не удалось пересоздать панель статуса.")
+                await self.send(scoped_chat, "⚠️ Не удалось пересоздать панель статуса.", voice_after_text=False)
             return
 
         if sub in {"on", "refresh"}:
             ok = await self.ensure_status_panel(scoped_chat, force=True, explicit=True)
             if not ok:
-                await self.send(scoped_chat, "⚠️ Не удалось обновить панель статуса.")
+                await self.send(scoped_chat, "⚠️ Не удалось обновить панель статуса.", voice_after_text=False)
             return
 
         await self.send(
             scoped_chat,
             "Использование: `/panel [on|off|refresh|repin]`",
+            voice_after_text=False,
         )
