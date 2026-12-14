@@ -1912,17 +1912,25 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         return None
 
     @staticmethod
-    def _extract_forwarded_prefix(message: dict[str, Any]) -> str:
-        """A26-002: extract author and text from a MAX forwarded message link."""
+    def _extract_linked_prefix(message: dict[str, Any]) -> str:
+        """A26-002 / RPLY-004: extract author and text from a MAX LinkedMessage.
+
+        Handles both link types the MAX API delivers: ``forward`` (пересланное
+        сообщение) and ``reply`` (ответ на сообщение). The API embeds the full
+        original body (text and/or attachments) in ``link.message``; without
+        this expansion a reply reaches the agent as bare text with no context
+        of what was quoted.
+        """
         link = message.get("link")
         if not isinstance(link, dict):
             return ""
-        if str(link.get("type") or "").strip().lower() != "forward":
+        link_type = str(link.get("type") or "").strip().lower()
+        if link_type not in ("forward", "reply"):
             return ""
-        fwd_msg = link.get("message")
-        if not isinstance(fwd_msg, dict):
+        linked_msg = link.get("message")
+        if not isinstance(linked_msg, dict):
             return ""
-        sender = link.get("sender") or fwd_msg.get("sender") or {}
+        sender = link.get("sender") or linked_msg.get("sender") or {}
         author = ""
         if isinstance(sender, dict):
             author = str(
@@ -1931,17 +1939,20 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 or sender.get("username")
                 or ""
             ).strip()
-        fwd_body = fwd_msg.get("body") if isinstance(fwd_msg.get("body"), dict) else {}
-        fwd_text = str(fwd_body.get("text") or fwd_msg.get("text") or "").strip()
-        if not fwd_text:
-            atts = fwd_body.get("attachments") or fwd_msg.get("attachments") or []
+        linked_body = linked_msg.get("body") if isinstance(linked_msg.get("body"), dict) else {}
+        linked_text = str(linked_body.get("text") or linked_msg.get("text") or "").strip()
+        if not linked_text:
+            atts = linked_body.get("attachments") or linked_msg.get("attachments") or []
             if isinstance(atts, list) and atts:
                 kinds = ", ".join(str(a.get("type") or "attachment") for a in atts if isinstance(a, dict))
-                fwd_text = f"[{kinds}]" if kinds else "[attachment]"
+                linked_text = f"[{kinds}]" if kinds else "[attachment]"
             else:
                 return ""
-        header = f"[Forwarded from {author}]:" if author else "[Forwarded]:"
-        return f"{header}\n{fwd_text}"
+        if link_type == "reply":
+            header = f"[Replying to {author}]:" if author else "[Replying to a message]:"
+        else:
+            header = f"[Forwarded from {author}]:" if author else "[Forwarded]:"
+        return f"{header}\n{linked_text}"
 
     async def _on_message_created(self, update: dict) -> MessageEvent | None:
         """Process message_created update. Returns MessageEvent or None."""
@@ -1968,10 +1979,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         )
 
         text = (body.get("text") or message.get("text") or "").strip()
-        # A26-002: expand forwarded message context into the user turn.
-        fwd_prefix = self._extract_forwarded_prefix(message)
-        if fwd_prefix:
-            text = f"{fwd_prefix}\n\n{text}".strip() if text else fwd_prefix
+        # A26-002 / RPLY-004: expand linked (forwarded or replied-to) message
+        # context into the user turn. link.type is exclusive: one prefix max.
+        linked_prefix = self._extract_linked_prefix(message)
+        if linked_prefix:
+            text = f"{linked_prefix}\n\n{text}".strip() if text else linked_prefix
 
         chat = update.get("chat", {}) or {}
         chat_id_str = str(
