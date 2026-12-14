@@ -212,7 +212,8 @@ class MediaUploadMixin(MaxBaseMixin):
     async def _send_attachment_body(self, chat_id: str, body: dict[str, Any]) -> SendResult:
         """Send a validated attachment body; ambiguous effects are not repeated."""
         params = self._apply_link_preview_param(self._resolve_recipient_params(chat_id))
-        body = {**body, "notify": not self._is_quiet_hours()}
+        if self._is_quiet_hours():
+            body = {**body, "notify": False}
         await self._acquire_rate_limit(chat_id)
         result = await send_ready_attachment(
             self._http_client, f"{MAX_API_BASE}/messages", params, body,

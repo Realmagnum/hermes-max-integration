@@ -27,7 +27,7 @@ def _make_adapter(throttle: float | None = THROTTLE):
     """Adapter with a mocked HTTP client and a short, deterministic throttle."""
     from gateway.config import PlatformConfig
 
-    cfg = PlatformConfig(enabled=True, token="test-token", extra={"token": "test-token"})
+    cfg = PlatformConfig(enabled=True, token="test-token", extra={"token": "test-token", "rate_per_chat": 0, "rate_global": 0})
     a = adapter.MaxAdapter(cfg)
     if throttle is not None:
         a._edit_throttle = throttle

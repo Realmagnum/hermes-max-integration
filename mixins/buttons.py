@@ -137,12 +137,13 @@ class ButtonsMixin(MaxBaseMixin):
         body: dict[str, Any] = {
             "text": text[:MAX_MESSAGE_LENGTH],
             "format": "markdown",
-            "notify": not self._is_quiet_hours(),
             "attachments": [{
                 "type": "inline_keyboard",
                 "payload": {"buttons": buttons},
             }],
         }
+        if self._is_quiet_hours():
+            body["notify"] = False
         if reply_to:
             body["link"] = {"type": "REPLY", "mid": reply_to}
 
@@ -181,12 +182,13 @@ class ButtonsMixin(MaxBaseMixin):
         body: dict[str, Any] = {
             "text": text[:MAX_MESSAGE_LENGTH],
             "format": "markdown",
-            "notify": not self._is_quiet_hours(),
             "attachments": [{
                 "type": "inline_keyboard",
                 "payload": {"buttons": buttons},
             }],
         }
+        if self._is_quiet_hours():
+            body["notify"] = False
         client = self._http_client
         try:
             limiter = getattr(self, "_rate_limiter", None)

@@ -153,7 +153,9 @@ async def _standalone_send(
                     params = _message_recipient_params(chat_id)
                     if disable_link_preview:
                         params = {**params, "disable_link_preview": "true"}
-                    body: dict[str, Any] = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown", "notify": notify}
+                    body: dict[str, Any] = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown"}
+                    if not notify:
+                        body["notify"] = False
                     resp = await client.post(f"{MAX_API_BASE}/messages", params=params, json=body, headers=headers)
                     resp.raise_for_status()
                     data = check_max_json_response(resp.json())
@@ -256,8 +258,9 @@ async def _standalone_send(
                         body = {
                             "text": media_caption(caption, media_path),
                             "attachments": [{"type": _attach_type, "payload": {"token": file_token}}],
-                            "notify": notify,
                         }
+                        if not notify:
+                            body["notify"] = False
                         attempts, timeout = readiness_settings(getattr(pconfig, "extra", {}) or {})
                         result = await send_ready_attachment(
                             client, f"{MAX_API_BASE}/messages", params, body,

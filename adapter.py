@@ -3594,9 +3594,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         await self._acquire_rate_limit(chat_id)
         body: dict[str, Any] = {
             "text": caption or "",
-            "notify": not self._is_quiet_hours(),
             "attachments": [{"type": "image", "payload": {"url": image_url}}],
         }
+        if self._is_quiet_hours():
+            body["notify"] = False
         if reply_to:
             body["link"] = {"type": "REPLY", "mid": reply_to}
         try:
@@ -3671,8 +3672,9 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             body: dict[str, Any] = {
                 "text": " ".join(c for c in captions if c).strip() or "📷",
                 "attachments": [{"type": "image", "payload": {"token": t}} for t in tokens],
-                "notify": not self._is_quiet_hours(),
             }
+            if self._is_quiet_hours():
+                body["notify"] = False
             try:
                 for operation in diagnostics:
                     operation.begin("send")
