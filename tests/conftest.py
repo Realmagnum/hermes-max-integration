@@ -449,11 +449,11 @@ class MockMaxAPI:
 
 
 @pytest.fixture(autouse=True)
-def _hermetic_max_env(monkeypatch, tmp_path):
+def _hermetic_max_env(monkeypatch, tmp_path_factory):
     """Drop ambient MAX_* config so tests only see what they set themselves."""
     for name in MAX_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(adapter, "AUDIO_CACHE_DIR", tmp_path / "audio_cache")
+    monkeypatch.setattr(adapter, "AUDIO_CACHE_DIR", tmp_path_factory.mktemp("max_state") / "audio_cache")
 
 
 @pytest.fixture
