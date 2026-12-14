@@ -1015,10 +1015,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             logger.warning("MAX: unknown overload policy %r; using %s", self._overload_policy, OVERLOAD_DROP_OLDEST)
             self._overload_policy = OVERLOAD_DROP_OLDEST
 
-        # Per-chat session status panel (opt-in)
+        # Per-chat session status panel (enabled by default; opt-out via false)
+        raw_status_panel = os.getenv("MAX_STATUS_PANEL")
         self._status_panel_enabled: bool = _coerce_bool(
-            os.getenv("MAX_STATUS_PANEL") or extra.get("status_panel", False),
-            False,
+            raw_status_panel if raw_status_panel not in (None, "") else extra.get("status_panel", True),
+            True,
         )
         raw_panel_interval = os.getenv("MAX_STATUS_PANEL_INTERVAL")
         if raw_panel_interval is None or raw_panel_interval == "":

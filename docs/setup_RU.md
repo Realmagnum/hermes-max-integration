@@ -58,7 +58,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_GROUP_POLICY` | ❌ | `allowlist` | Политика групп: `allowlist`, `closed` или `open` |
 | `MAX_WEBHOOK_INSECURE_DEV` | ❌ | `false` | Разрешить webhook без секрета только на loopback в разработке |
 | `MAX_EDIT_THROTTLE` | ❌ | `0.2` | Минимальный интервал между streaming-правками одного сообщения |
-| `MAX_STATUS_PANEL` | ❌ | `false` | Включить закрепляемую/якорную панель статуса сессии с кнопками управления для каждого чата |
+| `MAX_STATUS_PANEL` | ❌ | `true` | Включить закрепляемую/якорную панель статуса сессии с кнопками управления для каждого чата |
 | `MAX_STATUS_PANEL_INTERVAL` | ❌ | `60` | Интервал фонового обновления активных панелей в секундах (`0` = только событийно, `10..86400`) |
 | `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Режим панели в личных чатах (где MAX API не поддерживает pin): `anchor`, `repost` или `off` |
 | `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Автоматически создавать панель при первой активности в чате, когда `MAX_STATUS_PANEL=true` |

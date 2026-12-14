@@ -58,7 +58,7 @@ Expect `handler=plugin`, `reason=owner_picker_ready`, `dispatch_matches_policy=t
 | `MAX_GROUP_POLICY` | ❌ | `allowlist` | Group policy: `allowlist`, `closed` or `open` |
 | `MAX_WEBHOOK_INSECURE_DEV` | ❌ | `false` | Allow a secretless webhook only on loopback for development |
 | `MAX_EDIT_THROTTLE` | ❌ | `0.2` | Minimum interval between streaming edits of one message |
-| `MAX_STATUS_PANEL` | ❌ | `false` | Enable per-chat pinned/anchored session status panel with quick-action buttons |
+| `MAX_STATUS_PANEL` | ❌ | `true` | Enable per-chat pinned/anchored session status panel with quick-action buttons |
 | `MAX_STATUS_PANEL_INTERVAL` | ❌ | `60` | Periodic refresh interval in seconds for active status panels (`0` = event-only, `10..86400`) |
 | `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Status panel mode in DM chats where MAX API has no pin: `anchor`, `repost`, or `off` |
 | `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Automatically create the status panel on first chat activity when `MAX_STATUS_PANEL=true` |

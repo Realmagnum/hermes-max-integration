@@ -102,7 +102,7 @@ optional_env:
     description: "Minimum seconds between streaming edits of the same message (default: 0.2). Applies per chat/message; content queued inside the window is flushed automatically."
     prompt: "Streaming edit throttle in seconds (e.g. 0.2)"
   - name: MAX_STATUS_PANEL
-    description: "Enable per-chat pinned/anchored session status panel with quick action buttons (true/false, default: false)"
+    description: "Enable per-chat pinned/anchored session status panel with quick action buttons (true/false, default: true)"
     prompt: "Enable session status panel (true/false)"
   - name: MAX_STATUS_PANEL_INTERVAL
     description: "Periodic refresh interval in seconds for active status panels (0 = event-only, default: 60)"
@@ -177,7 +177,7 @@ config_schema:
     description: "Minimum seconds between streaming message edits per chat"
   status_panel:
     type: bool
-    default: false
+    default: true
     required: false
     description: "Enable per-chat pinned/anchored session status panel with quick action buttons"
   status_panel_interval:
