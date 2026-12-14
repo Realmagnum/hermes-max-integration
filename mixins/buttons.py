@@ -137,6 +137,7 @@ class ButtonsMixin(MaxBaseMixin):
         body: dict[str, Any] = {
             "text": text[:MAX_MESSAGE_LENGTH],
             "format": "markdown",
+            "notify": not self._is_quiet_hours(),
             "attachments": [{
                 "type": "inline_keyboard",
                 "payload": {"buttons": buttons},
@@ -180,6 +181,7 @@ class ButtonsMixin(MaxBaseMixin):
         body: dict[str, Any] = {
             "text": text[:MAX_MESSAGE_LENGTH],
             "format": "markdown",
+            "notify": not self._is_quiet_hours(),
             "attachments": [{
                 "type": "inline_keyboard",
                 "payload": {"buttons": buttons},

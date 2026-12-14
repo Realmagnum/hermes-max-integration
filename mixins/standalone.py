@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -40,6 +41,19 @@ UPLOAD_DELAY = 2.0
 # ═════════════════════════════════════════════════════════════════════════
 
 
+def _standalone_delivery_flags(pconfig: PlatformConfig) -> tuple[bool, bool]:
+    """Return ``(notify, disable_link_preview)`` from env/config for standalone sends."""
+    extra = getattr(pconfig, "extra", {}) or {}
+    quiet_raw = os.getenv("MAX_QUIET_HOURS", "") or str(extra.get("quiet_hours") or "")
+    notify = not is_quiet_now(parse_quiet_hours(quiet_raw))
+    dlp_raw = os.getenv("MAX_DISABLE_LINK_PREVIEW", "")
+    if dlp_raw != "":
+        disable_link_preview = dlp_raw.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        disable_link_preview = bool(extra.get("disable_link_preview", False))
+    return notify, disable_link_preview
+
+
 async def _send_max_message(pconfig: PlatformConfig, chat_id: str, message: str) -> SendResult:
     """Send a message via Max API without the full adapter."""
     token = _standalone_get_token(pconfig)
@@ -47,10 +61,10 @@ async def _send_max_message(pconfig: PlatformConfig, chat_id: str, message: str)
         return SendResult(success=False, error="MAX_BOT_TOKEN not configured")
 
     params = _message_recipient_params(chat_id)
-    extra = getattr(pconfig, "extra", {}) or {}
-    quiet_raw = os.getenv("MAX_QUIET_HOURS", "") or str(extra.get("quiet_hours") or "")
-    notify = not is_quiet_now(parse_quiet_hours(quiet_raw))
-    body = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown", "notify": notify}
+    notify, disable_link_preview = _standalone_delivery_flags(pconfig)
+    if disable_link_preview:
+        params = {**params, "disable_link_preview": "true"}
+    body: dict[str, Any] = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown", "notify": notify}
     headers = {"Authorization": token, "Content-Type": "application/json"}
 
     try:
@@ -133,13 +147,16 @@ async def _standalone_send(
 
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0), verify=get_max_ssl_context()) as client:
+                notify, disable_link_preview = _standalone_delivery_flags(pconfig)
                 # 1. Send text message first
                 if message and message.strip():
                     params = _message_recipient_params(chat_id)
-                    body = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown"}
+                    if disable_link_preview:
+                        params = {**params, "disable_link_preview": "true"}
+                    body: dict[str, Any] = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown", "notify": notify}
                     resp = await client.post(f"{MAX_API_BASE}/messages", params=params, json=body, headers=headers)
                     resp.raise_for_status()
-                    data = resp.json()
+                    data = check_max_json_response(resp.json())
                     if data.get("ok", True) is False:
                         return delivery_error("MAX rejected the text message")
                     text_delivered = True
@@ -234,9 +251,12 @@ async def _standalone_send(
 
                         # Upload once; share the adapter's bounded definite-rejection policy.
                         params = _message_recipient_params(chat_id)
+                        if disable_link_preview:
+                            params = {**params, "disable_link_preview": "true"}
                         body = {
                             "text": media_caption(caption, media_path),
                             "attachments": [{"type": _attach_type, "payload": {"token": file_token}}],
+                            "notify": notify,
                         }
                         attempts, timeout = readiness_settings(getattr(pconfig, "extra", {}) or {})
                         result = await send_ready_attachment(

@@ -52,3 +52,15 @@ async def test_rlim_003_idle_bucket_pruning_keeps_memory_bounded():
         now[0] += 0.001
         await limiter.acquire(f"user:{i}")
     assert len(limiter._chats) <= limiter.MAX_CHAT_BUCKETS
+
+
+@pytest.mark.asyncio
+async def test_rlim_003_edit_delete_and_media_acquire_rate_limit(make_adapter, max_api):
+    from unittest.mock import AsyncMock
+
+    a = make_adapter()
+    a._rate_limiter.acquire = AsyncMock()
+    await a.delete_message("user:42", "mid-1")
+    await a.send_image("user:42", "https://example.com/a.png")
+    await a._send_attachment_body("user:42", {"text": "x", "attachments": []})
+    assert a._rate_limiter.acquire.await_count >= 3

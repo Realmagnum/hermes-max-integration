@@ -63,3 +63,20 @@ async def test_sqh_002_adapter_and_standalone_send_respect_quiet_hours(make_adap
     )
     assert sres.success is True
     assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["notify"] is False
+
+
+@pytest.mark.asyncio
+async def test_sqh_002_quiet_hours_and_link_preview_on_interactive_and_media(make_adapter, max_api):
+    a = make_adapter(extra={"quiet_hours": "00:00-23:59", "disable_link_preview": True})
+    res1 = await a._post_interactive("user:42", "hi", [[{"type": "callback", "text": "ok", "payload": "x"}]])
+    assert res1.success is True
+    assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["notify"] is False
+    assert max_api.calls("POST", "/messages")[-1].url.params.get("disable_link_preview") == "true"
+
+    res2 = await a.send_image("user:42", "https://example.com/a.png", caption="img")
+    assert res2.success is True
+    assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["notify"] is False
+
+    res3 = await a._send_attachment_body("user:42", {"text": "doc", "attachments": []})
+    assert res3.success is True
+    assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["notify"] is False

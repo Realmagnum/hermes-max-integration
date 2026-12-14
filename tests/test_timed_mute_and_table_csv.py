@@ -32,8 +32,9 @@ def test_mtc_001_parse_mute_duration_bounds():
 
 
 @pytest.mark.asyncio
-async def test_mtc_001_timed_mute_suppresses_and_auto_expires(make_adapter):
+async def test_mtc_001_timed_mute_suppresses_and_auto_expires(make_adapter, tmp_path):
     a = make_adapter(extra={"allowed_users": ["42"]})
+    a._muted_chats_path = tmp_path / "muted.json"
     a.send = AsyncMock(return_value=SendResult(success=True))
 
     # Enable timed mute for 30m
@@ -51,10 +52,36 @@ async def test_mtc_001_timed_mute_suppresses_and_auto_expires(make_adapter):
     assert ev is not None and ev.text == "hello after unmute"
 
     # Expired timer auto-unmutes
-    a._chat_muted_until["user:42"] = time.monotonic() - 1.0
+    a._chat_muted_until["user:42"] = time.time() - 1.0
     ev2 = await a._on_message_created(_dm("after expiry", mid="m5"))
     assert ev2 is not None and ev2.text == "after expiry"
     assert "user:42" not in a._chat_muted_until
+
+
+@pytest.mark.asyncio
+async def test_mtc_001_timed_mute_persists_and_enforces_group_owner_guard(make_adapter, tmp_path):
+    a = make_adapter(extra={"allowed_users": ["42", "99"], "group_policy": "open"})
+    a._muted_chats_path = tmp_path / "muted.json"
+    a._cross_session_users = {"42"}
+    a.send = AsyncMock(return_value=SendResult(success=True))
+
+    a._chat_muted_until["user:42"] = time.time() + 600.0
+    a._chat_muted_until["user:expired"] = time.time() - 10.0
+    a._save_muted_chats()
+    loaded = a._load_muted_chats()
+    assert "user:42" in loaded
+    assert "user:expired" not in loaded
+
+    group_mute = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"user_id": 99, "name": "Bob"},
+            "recipient": {"chat_type": "chat", "chat_id": 500},
+            "body": {"mid": "gm1", "text": "/mute 30m"},
+        },
+    }
+    assert await a._on_message_created(group_mute) is None
+    assert "chat:500" not in a._chat_muted_until
 
 
 def test_mtc_002_table_lines_to_csv_threshold_and_bom():

@@ -84,3 +84,16 @@ async def test_rply_002_cross_session_reply_offers_owner_bound_switch_button(mak
     assert switch_ev is not None
     assert switch_ev.text == "/resume --all sess-old-123456"
     assert a._active_chat_session["user:42"] == "sess-old-123456"
+
+
+@pytest.mark.asyncio
+async def test_rply_002_async_index_defers_write_until_flush(make_adapter, tmp_path):
+    idx_path = tmp_path / "reply_idx.json"
+    a = make_adapter()
+    a._reply_sessions = ReplySessionIndex(idx_path)
+    a._reply_sessions.record("mid-async-1", "sess-async-1", "user:42")
+    assert not idx_path.exists()
+    await a.disconnect()
+    assert idx_path.is_file()
+    reloaded = ReplySessionIndex(idx_path)
+    assert reloaded.lookup("mid-async-1")["session_id"] == "sess-async-1"

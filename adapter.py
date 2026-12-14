@@ -841,7 +841,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             minimum=0,
             maximum=500,
         )
-        self._chat_muted_until: dict[str, float] = {}
+        self._muted_chats_path: Path = AUDIO_CACHE_DIR.parent / "max_muted_chats.json"
+        self._chat_muted_until: dict[str, float] = self._load_muted_chats()
 
         # Voice reply AFTER the text. Core's auto voice reply speaks BEFORE the text, so the text
         # waits for the whole synthesis (183 s for a 2200-char reply on 2026-12-01) and a platform
@@ -1566,10 +1567,53 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             self._start_status_panel_loop()
         return started
 
+    def _load_muted_chats(self) -> dict[str, float]:
+        """Load persisted timed-mute deadlines (wall-clock epoch seconds)."""
+        path = getattr(self, "_muted_chats_path", None)
+        if not path or not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return {}
+            now = time.time()
+            return {
+                str(k): float(v)
+                for k, v in raw.items()
+                if isinstance(k, str) and isinstance(v, (int, float)) and float(v) > now
+            }
+        except Exception:  # noqa: BLE001 — corrupt state must never block startup
+            return {}
+
+    def _save_muted_chats(self) -> None:
+        """Persist active timed-mute deadlines atomically."""
+        path = getattr(self, "_muted_chats_path", None)
+        if not path:
+            return
+        try:
+            now = time.time()
+            active = {k: v for k, v in self._chat_muted_until.items() if v > now}
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+            tmp.write_text(json.dumps(active, ensure_ascii=False), encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except Exception:  # noqa: BLE001 — persistence failure must not break messaging
+            logger.debug("MAX: failed to persist muted chats to %s", path)
+
+    async def _acquire_rate_limit(self, chat_id: str) -> None:
+        """Acquire outbound rate-limiter slot if configured."""
+        limiter = getattr(self, "_rate_limiter", None)
+        if limiter is not None:
+            await limiter.acquire(chat_id)
+
     async def disconnect(self) -> None:
         """Shut down the adapter (idempotent, tolerates partial-init state)."""
         self._running = False
         self._stop_status_panel_loop()
+        if getattr(self, "_reply_sessions", None) is not None:
+            self._reply_sessions.flush()
         # A reply already delivered as text may still be synthesizing its voice; it must not
         # upload into a disconnected client.
         pending_voice = self._cancel_voice_after_text()
@@ -2041,13 +2085,21 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         cmd_head = cmd_parts[0].lower() if cmd_parts else ""
         cmd_arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
         if cmd_head == "/unmute" or (cmd_head == "/mute" and cmd_arg.lower() in {"off", "0"}):
+            if not self._panel_admin_allowed(scoped_chat_id, user_id):
+                await self.send(scoped_chat_id, "⛔ Управление режимом тишины в группе доступно только администратору.", voice_after_text=False)
+                return None
             self._chat_muted_until.pop(scoped_chat_id, None)
+            self._save_muted_chats()
             await self.send(scoped_chat_id, "🔊 Ответы бота в этом чате снова включены.", voice_after_text=False)
             return None
         if cmd_head == "/mute" and cmd_arg:
             dur = parse_mute_duration(cmd_arg)
             if dur is not None:
-                self._chat_muted_until[scoped_chat_id] = time.monotonic() + dur
+                if not self._panel_admin_allowed(scoped_chat_id, user_id):
+                    await self.send(scoped_chat_id, "⛔ Управление режимом тишины в группе доступно только администратору.", voice_after_text=False)
+                    return None
+                self._chat_muted_until[scoped_chat_id] = time.time() + dur
+                self._save_muted_chats()
                 await self.send(
                     scoped_chat_id,
                     f"🔇 Бот заглушён в этом чате на `{cmd_arg}`. Для досрочного включения: `/unmute` или `/mute off`.",
@@ -2055,15 +2107,20 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 )
                 return None
         if cmd_head == "/mute" and not cmd_arg and scoped_chat_id in self._chat_muted_until:
+            if not self._panel_admin_allowed(scoped_chat_id, user_id):
+                await self.send(scoped_chat_id, "⛔ Управление режимом тишины в группе доступно только администратору.", voice_after_text=False)
+                return None
             self._chat_muted_until.pop(scoped_chat_id, None)
+            self._save_muted_chats()
             await self.send(scoped_chat_id, "🔊 Таймер тишины снят; ответы бота снова включены.", voice_after_text=False)
             return None
         muted_until = self._chat_muted_until.get(scoped_chat_id)
         if muted_until is not None:
-            if time.monotonic() < muted_until:
+            if time.time() < muted_until:
                 logger.debug("MAX: ignoring message in timed-muted chat %s", scoped_chat_id)
                 return None
             self._chat_muted_until.pop(scoped_chat_id, None)
+            self._save_muted_chats()
 
         # Extract media
         media_urls, media_types = await self._extract_inbound_media(update, message, body)
@@ -3192,6 +3249,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if last_result is not None and last_result.success:
             if last_result.message_id:
                 sid = str((metadata or {}).get("session_id") or self._active_chat_session.get(chat_id) or "").strip()
+                if not sid and hasattr(self, "_read_session_entry_dict") and hasattr(self, "_resolve_session_key_for_panel"):
+                    try:
+                        entry = self._read_session_entry_dict(chat_id, self._resolve_session_key_for_panel(chat_id))
+                        sid = str(entry.get("session_id") or "").strip()
+                    except Exception:  # noqa: BLE001 — best-effort session fallback
+                        sid = ""
                 if sid:
                     self._active_chat_session[chat_id] = sid
                     self._reply_sessions.record(last_result.message_id, sid, chat_id)
@@ -3390,6 +3453,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         body = {"text": text, "format": "markdown"}
         client = None
         try:
+            await self._acquire_rate_limit(state.chat_id)
             client = await self._ensure_http_client()
             resp = await client.put(
                 f"{MAX_API_BASE}/messages",
@@ -3490,6 +3554,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         """Delete a message by ID."""
         if not self._http_client:
             return SendResult(success=False, error="Not connected")
+        await self._acquire_rate_limit(chat_id)
         try:
             resp = await self._http_client.delete(
                 f"{MAX_API_BASE}/messages",
@@ -3526,8 +3591,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         except Exception:  # noqa: BLE001, S110 — cosmetic action failure must not add log noise.
             pass
         params = self._apply_link_preview_param(self._resolve_recipient_params(chat_id))
+        await self._acquire_rate_limit(chat_id)
         body: dict[str, Any] = {
             "text": caption or "",
+            "notify": not self._is_quiet_hours(),
             "attachments": [{"type": "image", "payload": {"url": image_url}}],
         }
         if reply_to:
@@ -3600,9 +3667,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                         return await self._send_multiple_images_fallback(chat_id, images, reply_to=None, metadata=metadata, diagnostics=diagnostics)
 
             params = self._apply_link_preview_param(self._resolve_recipient_params(chat_id))
+            await self._acquire_rate_limit(chat_id)
             body: dict[str, Any] = {
                 "text": " ".join(c for c in captions if c).strip() or "📷",
                 "attachments": [{"type": "image", "payload": {"token": t}} for t in tokens],
+                "notify": not self._is_quiet_hours(),
             }
             try:
                 for operation in diagnostics:

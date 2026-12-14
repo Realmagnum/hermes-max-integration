@@ -1,6 +1,7 @@
 """Persistent bounded LRU index mapping MAX message IDs to Hermes session IDs (RPLY-001)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -19,6 +20,8 @@ class ReplySessionIndex:
         self._path = path
         self._max_entries = max(1, int(max_entries))
         self._entries: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._dirty = False
+        self._flush_handle: asyncio.TimerHandle | None = None
         self._load()
 
     def _load(self) -> None:
@@ -38,6 +41,32 @@ class ReplySessionIndex:
                     self._entries.popitem(last=False)
         except Exception:  # noqa: BLE001 — corrupt state must never block startup
             logger.debug("MAX: ignoring unreadable reply session index %s", self._path)
+
+    def flush(self) -> None:
+        """Persist dirty index entries to disk synchronously."""
+        if self._flush_handle is not None:
+            self._flush_handle.cancel()
+            self._flush_handle = None
+        if not self._dirty:
+            return
+        self._dirty = False
+        self._save()
+
+    def _schedule_flush(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.flush()
+            return
+        if self._flush_handle is not None:
+            return
+
+        def _kick() -> None:
+            self._flush_handle = None
+            if self._dirty:
+                loop.run_in_executor(None, self.flush)
+
+        self._flush_handle = loop.call_later(0.5, _kick)
 
     def _save(self) -> None:
         if not self._path:
@@ -66,7 +95,8 @@ class ReplySessionIndex:
         }
         while len(self._entries) > self._max_entries:
             self._entries.popitem(last=False)
-        self._save()
+        self._dirty = True
+        self._schedule_flush()
 
     def lookup(self, mid: str) -> dict[str, Any] | None:
         clean_mid = str(mid or "").strip()
