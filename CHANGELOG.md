@@ -4,6 +4,8 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [Unreleased]
 
+- **Status panel & hardening fixes:** send-before-delete on panel repost, soft-error check on pin, approval-picker pruning, group owner guard for `/panel` and `/mute`, quiet-hours/link-preview/rate-limiter coverage across interactive, media, edit, delete, and standalone paths, persistent timed `/mute`, non-blocking `ReplySessionIndex` flush, and synced `plugin.yaml` / `locales/*.desktop.yaml`.
+
 - **MAX API 2026 hardening (`A26-001–004`):** detect `HTTP 200` + `{"success": false}` soft errors across outbound/polling paths, expand forwarded (`forward`) messages into agent context, truncate multipart/inbound filenames to 200 chars preserving extensions, and add `MAX_DISABLE_LINK_PREVIEW`. [A26-001–004](docs/specs/20261213-max-api-2026-hardening.md).
 - **Persistent polling marker & quiet hours (`SQH-001–003`):** persist long-polling `marker` atomically (`0600`, 24h TTL) to `<HERMES_HOME>/max_poll_state.json` after batch processing, and add `MAX_QUIET_HOURS` (`HH:MM-HH:MM`) sending `notify: false` in adapter and standalone/cron paths. [SQH-001–003](docs/specs/20261213-polling-marker-and-quiet-hours.md).
 - **Outbound rate limiter (`RLIM-001–003`):** bounded per-chat (2 req/s) and global (30 req/s) token-bucket limiter (`mixins/rate_limit.py`) with a `priority="critical"` bypass lane for approvals and clarify prompts. [RLIM-001–003](docs/specs/20261213-outbound-rate-limiter.md).

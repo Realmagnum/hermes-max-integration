@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **Исправления панели статуса и hardening:** send-before-delete при пересоздании панели, проверка soft-error при pin, очистка approval-пикеров, групповая защита `/panel` и `/mute`, покрытие тихих часов / `disable_link_preview` / rate-limiter для interactive, media, edit, delete и standalone-путей, персистентный таймер `/mute`, неблокирующий сброс `ReplySessionIndex` и синхронизация `plugin.yaml` / `locales/*.desktop.yaml`.
+
 - **Защита под MAX API 2026 (`A26-001–004`):** детектирование `HTTP 200` + `{"success": false}` на исходящих и polling-путях, разворачивание пересланных (`forward`) сообщений в контекст агента, обрезка имён файлов до 200 символов с сохранением расширения и параметр `MAX_DISABLE_LINK_PREVIEW`. [A26-001–004](docs/specs/20261213-max-api-2026-hardening_RU.md).
 - **Персистентный `marker` polling и тихие часы (`SQH-001–003`):** атомарное сохранение `marker` long polling (`0600`, TTL 24ч) в `<HERMES_HOME>/max_poll_state.json` после обработки батча и параметр `MAX_QUIET_HOURS` (`ЧЧ:ММ-ЧЧ:ММ`) для `notify: false` в адаптере и standalone/cron. [SQH-001–003](docs/specs/20261213-polling-marker-and-quiet-hours_RU.md).
 - **Исходящий rate-limiter (`RLIM-001–003`):** ограниченный per-chat (2 req/s) и глобальный (30 req/s) token-bucket лимитер (`mixins/rate_limit.py`) с приоритетным каналом `priority="critical"` для approvals и clarify. [RLIM-001–003](docs/specs/20261213-outbound-rate-limiter_RU.md).

@@ -122,6 +122,12 @@ optional_env:
   - name: MAX_TABLE_CSV_MIN_ROWS
     description: "Attach a UTF-8 CSV file alongside large Markdown tables when data rows >= N (0 = disabled, default: 0)"
     prompt: "Minimum table rows for CSV export (0 = off)"
+  - name: MAX_RATE_PER_CHAT
+    description: "Outbound rate limit per chat in messages/sec (default: 2.0, 0 = disabled)"
+    prompt: "Rate limit per chat (msg/sec)"
+  - name: MAX_RATE_GLOBAL
+    description: "Global outbound rate limit across all chats in messages/sec (default: 30.0, 0 = disabled)"
+    prompt: "Global rate limit (msg/sec)"
 
 # Typed settings schema for `hermes plugins config max-platform` (Hermes v1.0.0+).
 config_schema:
@@ -210,3 +216,13 @@ config_schema:
     default: 0
     required: false
     description: "Attach a UTF-8 CSV companion file when a Markdown table has at least this many data rows (0 = off)"
+  rate_per_chat:
+    type: float
+    default: 2.0
+    required: false
+    description: "Outbound rate limit per chat in messages/sec (0 = disabled)"
+  rate_global:
+    type: float
+    default: 30.0
+    required: false
+    description: "Global outbound rate limit across all chats in messages/sec (0 = disabled)"

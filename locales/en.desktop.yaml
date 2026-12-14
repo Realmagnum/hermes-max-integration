@@ -81,8 +81,8 @@ messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.help: "Add disable_link_preview=tru
 messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.placeholder: "false"
 
 messaging.fieldCopy.MAX_STATUS_PANEL.label: "Session status panel"
-messaging.fieldCopy.MAX_STATUS_PANEL.help: "Enable per-chat pinned/anchored session status panel with quick action buttons (true/false, default false)."
-messaging.fieldCopy.MAX_STATUS_PANEL.placeholder: "false"
+messaging.fieldCopy.MAX_STATUS_PANEL.help: "Enable per-chat pinned/anchored session status panel with quick action buttons (true/false, default true)."
+messaging.fieldCopy.MAX_STATUS_PANEL.placeholder: "true"
 
 messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.label: "Status panel refresh interval"
 messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.help: "Periodic refresh interval in seconds for active status panels (0 = event-only, default 60)."
@@ -103,3 +103,11 @@ messaging.fieldCopy.MAX_QUIET_HOURS.placeholder: "23:00-08:00"
 messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.label: "CSV export threshold (table rows)"
 messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.help: "Attach a UTF-8 CSV file alongside Markdown tables with at least N data rows (0 = disabled, default 0)."
 messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.placeholder: "0"
+
+messaging.fieldCopy.MAX_RATE_PER_CHAT.label: "Per-chat rate limit (msg/s)"
+messaging.fieldCopy.MAX_RATE_PER_CHAT.help: "Maximum outbound messages per second per chat (0 = disabled, default 2.0)."
+messaging.fieldCopy.MAX_RATE_PER_CHAT.placeholder: "2.0"
+
+messaging.fieldCopy.MAX_RATE_GLOBAL.label: "Global rate limit (msg/s)"
+messaging.fieldCopy.MAX_RATE_GLOBAL.help: "Maximum outbound messages per second across all chats (0 = disabled, default 30.0)."
+messaging.fieldCopy.MAX_RATE_GLOBAL.placeholder: "30.0"

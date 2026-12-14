@@ -77,7 +77,7 @@ hermes gateway setup
 
 ## ⌨️ Slash-команды
 
-При возможности регистрируются 23 команды; ошибка регистрации не мешает работе.
+При возможности регистрируются 24 команды; ошибка регистрации не мешает работе (включая `/panel [on|off|refresh|repin]`).
 
 **Основные:** `/start`, `/new` (`/reset`), `/status`, `/model`, `/resume`, `/sessions`, `/help`, `/tablelayout`, `/stop`, `/config`, `/restart`.
 

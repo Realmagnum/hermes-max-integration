@@ -305,7 +305,7 @@ curl -X DELETE "https://platform-api2.max.ru/messages?message_id=mid-abc123" \
 
 ### Register Commands
 
-Плагин автоматически регистрирует 23 команды через `PATCH /me/commands` при
+Плагин автоматически регистрирует 24 команды через `PATCH /me/commands` при
 запуске.
 
 **Check registered commands:**

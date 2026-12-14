@@ -81,8 +81,8 @@ messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.help: "Добавлять disable_l
 messaging.fieldCopy.MAX_DISABLE_LINK_PREVIEW.placeholder: "false"
 
 messaging.fieldCopy.MAX_STATUS_PANEL.label: "Панель статуса сессии"
-messaging.fieldCopy.MAX_STATUS_PANEL.help: "Включить закреплённую/якорную панель статуса сессии с быстрыми кнопками в чате (true/false, по умолчанию false)."
-messaging.fieldCopy.MAX_STATUS_PANEL.placeholder: "false"
+messaging.fieldCopy.MAX_STATUS_PANEL.help: "Включить закреплённую/якорную панель статуса сессии с быстрыми кнопками в чате (true/false, по умолчанию true)."
+messaging.fieldCopy.MAX_STATUS_PANEL.placeholder: "true"
 
 messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.label: "Интервал обновления панели статуса"
 messaging.fieldCopy.MAX_STATUS_PANEL_INTERVAL.help: "Периодичность обновления активной панели статуса в секундах (0 = только по событиям, по умолчанию 60)."
@@ -103,3 +103,11 @@ messaging.fieldCopy.MAX_QUIET_HOURS.placeholder: "23:00-08:00"
 messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.label: "Порог экспорта таблиц в CSV (строк)"
 messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.help: "Прикладывать файл UTF-8 CSV к большим Markdown-таблицам с числом строк >= N (0 = выключено, по умолчанию 0)."
 messaging.fieldCopy.MAX_TABLE_CSV_MIN_ROWS.placeholder: "0"
+
+messaging.fieldCopy.MAX_RATE_PER_CHAT.label: "Лимит отправки на чат (сообщ/с)"
+messaging.fieldCopy.MAX_RATE_PER_CHAT.help: "Максимум исходящих сообщений в секунду для одного чата (0 = выключено, по умолчанию 2.0)."
+messaging.fieldCopy.MAX_RATE_PER_CHAT.placeholder: "2.0"
+
+messaging.fieldCopy.MAX_RATE_GLOBAL.label: "Глобальный лимит отправки (сообщ/с)"
+messaging.fieldCopy.MAX_RATE_GLOBAL.help: "Максимум исходящих сообщений в секунду по всем чатам (0 = выключено, по умолчанию 30.0)."
+messaging.fieldCopy.MAX_RATE_GLOBAL.placeholder: "30.0"
