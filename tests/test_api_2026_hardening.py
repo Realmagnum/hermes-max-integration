@@ -48,6 +48,65 @@ async def test_a26_002_forwarded_message_prefix_expanded(make_adapter):
     assert event.text.endswith("Summarize this please")
 
 
+@pytest.mark.asyncio
+async def test_rply_004_reply_link_prefix_expanded(make_adapter):
+    """RPLY-004: a reply must carry the quoted LinkedMessage text into the turn."""
+    a = make_adapter(extra={"allowed_users": ["42"]})
+    update = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"user_id": 42, "name": "Alice"},
+            "recipient": {"chat_type": "dialog", "chat_id": 100, "user_id": 42},
+            "body": {"mid": "m-reply-1", "text": "пришли эту таблицу ещё раз"},
+            "link": {
+                "type": "reply",
+                "mid": "m-quote-9",
+                "sender": {"name": "Hermes", "is_bot": True},
+                "message": {"body": {"mid": "m-quote-9", "text": "| A | B |\n|---|---|\n| 1 | 2 |"}},
+            },
+        },
+    }
+    event = await a._on_message_created(update)
+    assert event is not None
+    assert "[Replying to Hermes]:" in event.text
+    assert "| A | B |" in event.text
+    assert event.text.endswith("пришли эту таблицу ещё раз")
+
+
+@pytest.mark.asyncio
+async def test_rply_004_reply_link_attachment_only_and_bare_link(make_adapter):
+    a = make_adapter(extra={"allowed_users": ["42"]})
+    # Media-only original: placeholder is used.
+    update_media = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"user_id": 42, "name": "Alice"},
+            "recipient": {"chat_type": "dialog", "chat_id": 100, "user_id": 42},
+            "body": {"mid": "m-reply-2", "text": "что на фото?"},
+            "link": {
+                "type": "reply",
+                "sender": {"name": "Bob"},
+                "message": {"body": {"attachments": [{"type": "image"}]}},
+            },
+        },
+    }
+    event = await a._on_message_created(update_media)
+    assert event is not None
+    assert "[Replying to Bob]:\n[image]" in event.text
+    # Bare link (mid only, no embedded message): text stays untouched.
+    update_bare = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"user_id": 42, "name": "Alice"},
+            "recipient": {"chat_type": "dialog", "chat_id": 100, "user_id": 42},
+            "body": {"mid": "m-reply-3", "text": "plain"},
+            "link": {"type": "reply", "mid": "m-quote-3"},
+        },
+    }
+    event_bare = await a._on_message_created(update_bare)
+    assert event_bare is not None and event_bare.text == "plain"
+
+
 def test_a26_003_truncate_filename_preserves_extension():
     short = "report.pdf"
     assert truncate_filename(short, 200) == short
