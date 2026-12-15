@@ -4,6 +4,8 @@ All notable changes to the hermes-max-integration plugin.
 
 ## [Unreleased]
 
+- **Quoted reply context (`RPLY-004`, PR #16 by @alex4men):** expand replied-to `LinkedMessage` text/attachments into the user turn (`[Replying to <author>]:`), preserving slash commands sent as replies.
+
 - **Status panel & hardening fixes:** send-before-delete on panel repost, soft-error check on pin, approval-picker pruning, group owner guard for `/panel` and `/mute`, quiet-hours/link-preview/rate-limiter coverage across interactive, media, edit, delete, and standalone paths, persistent timed `/mute`, non-blocking `ReplySessionIndex` flush, and synced `plugin.yaml` / `locales/*.desktop.yaml`.
 
 - **MAX API 2026 hardening (`A26-001–004`):** detect `HTTP 200` + `{"success": false}` soft errors across outbound/polling paths, expand forwarded (`forward`) messages into agent context, truncate multipart/inbound filenames to 200 chars preserving extensions, and add `MAX_DISABLE_LINK_PREVIEW`. [A26-001–004](docs/specs/20261213-max-api-2026-hardening.md).

@@ -107,6 +107,47 @@ async def test_rply_004_reply_link_attachment_only_and_bare_link(make_adapter):
     assert event_bare is not None and event_bare.text == "plain"
 
 
+@pytest.mark.asyncio
+async def test_rply_004_reply_with_slash_command_preserves_command(make_adapter):
+    from unittest.mock import AsyncMock
+
+    a = make_adapter(extra={"allowed_users": ["42"]})
+    a.send = AsyncMock()
+    update_cmd = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"user_id": 42, "name": "Alice"},
+            "recipient": {"chat_type": "dialog", "chat_id": 100, "user_id": 42},
+            "body": {"mid": "m-reply-cmd-1", "text": "/sessions"},
+            "link": {
+                "type": "reply",
+                "mid": "m-quote-1",
+                "sender": {"name": "Hermes", "is_bot": True},
+                "message": {"body": {"mid": "m-quote-1", "text": "hello"}},
+            },
+        },
+    }
+    ev = await a._on_message_created(update_cmd)
+    assert ev is not None and ev.text == "/sessions"
+
+    update_mute = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"user_id": 42, "name": "Alice"},
+            "recipient": {"chat_type": "dialog", "chat_id": 100, "user_id": 42},
+            "body": {"mid": "m-reply-cmd-2", "text": "/mute 30m"},
+            "link": {
+                "type": "reply",
+                "mid": "m-quote-1",
+                "sender": {"name": "Hermes", "is_bot": True},
+                "message": {"body": {"mid": "m-quote-1", "text": "hello"}},
+            },
+        },
+    }
+    assert await a._on_message_created(update_mute) is None
+    assert "user:42" in a._chat_muted_until
+
+
 def test_a26_003_truncate_filename_preserves_extension():
     short = "report.pdf"
     assert truncate_filename(short, 200) == short

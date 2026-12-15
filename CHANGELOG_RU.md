@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **Контекст цитируемого реплая (`RPLY-004`, PR #16 от @alex4men):** разворачивание текста/вложений цитируемого `LinkedMessage` в ход пользователя (`[Replying to <author>]:`) с сохранением работы slash-команд в реплае.
+
 - **Исправления панели статуса и hardening:** send-before-delete при пересоздании панели, проверка soft-error при pin, очистка approval-пикеров, групповая защита `/panel` и `/mute`, покрытие тихих часов / `disable_link_preview` / rate-limiter для interactive, media, edit, delete и standalone-путей, персистентный таймер `/mute`, неблокирующий сброс `ReplySessionIndex` и синхронизация `plugin.yaml` / `locales/*.desktop.yaml`.
 
 - **Защита под MAX API 2026 (`A26-001–004`):** детектирование `HTTP 200` + `{"success": false}` на исходящих и polling-путях, разворачивание пересланных (`forward`) сообщений в контекст агента, обрезка имён файлов до 200 символов с сохранением расширения и параметр `MAX_DISABLE_LINK_PREVIEW`. [A26-001–004](docs/specs/20261213-max-api-2026-hardening_RU.md).

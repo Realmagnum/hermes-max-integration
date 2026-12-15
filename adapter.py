@@ -2024,10 +2024,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         text = (body.get("text") or message.get("text") or "").strip()
         # A26-002 / RPLY-004: expand linked (forwarded or replied-to) message
-        # context into the user turn. link.type is exclusive: one prefix max.
-        linked_prefix = self._extract_linked_prefix(message)
-        if linked_prefix:
-            text = f"{linked_prefix}\n\n{text}".strip() if text else linked_prefix
+        # context into the user turn. Skip prefixing when the user explicitly
+        # sent a slash command so `/mute`, `/panel`, `/sessions`, etc. still work.
+        if not text.startswith("/"):
+            linked_prefix = self._extract_linked_prefix(message)
+            if linked_prefix:
+                text = f"{linked_prefix}\n\n{text}".strip() if text else linked_prefix
 
         chat = update.get("chat", {}) or {}
         chat_id_str = str(
