@@ -227,8 +227,8 @@ class StatusPanelMixin(MaxBaseMixin):
                             and str(origin.get("user_id") or owner) == owner
                         ):
                             return entry
-        except Exception:  # noqa: BLE001 — fall back to sessions.json
-            pass
+        except Exception as exc:  # noqa: BLE001 — fall back to sessions.json
+            logger.debug("[max:panel] state.db routing lookup failed: %s", exc)
 
         # Fallback: legacy sessions.json mirror
         sessions_path = self._panel_hermes_home() / "sessions" / "sessions.json"
@@ -891,36 +891,36 @@ class StatusPanelMixin(MaxBaseMixin):
         """Handle `choice:<interaction_id>:<idx|cancel>` callback."""
         parts = data.split(":", 2)
         if len(parts) < 3:
-            return None
+            return
         interaction_id = parts[1]
         token = parts[2]
 
         record = self._choice_pickers.get(interaction_id)
         if not record:
-            return None
+            return
         if time.monotonic() >= float(record.get("expires_at") or 0):
             self._choice_pickers.pop(interaction_id, None)
-            return None
+            return
         if (
             str(record.get("owner_user_id") or "") != str(user_id)
             or str(record.get("chat_id") or "") != str(scoped_chat)
             or not message_id
             or str(record.get("message_id") or "") != str(message_id)
         ):
-            return None
+            return
 
         self._choice_pickers.pop(interaction_id, None)
         await self._remove_picker_message(scoped_chat, message_id, "✅ Выбор завершён")
         if token == "cancel":
-            return None
+            return
 
         try:
             idx = int(token)
         except ValueError:
-            return None
+            return
         choices = record.get("choices") or []
         if not 0 <= idx < len(choices):
-            return None
+            return
 
         value = str(choices[idx])
         cb = record.get("on_choice_selected")
@@ -935,7 +935,7 @@ class StatusPanelMixin(MaxBaseMixin):
         if value.lower() in _REASONING_EFFORT_VALUES or value.lower() == "reset":
             self._note_panel_reasoning_selection(scoped_chat, value)
         self._schedule_status_panel_refresh(scoped_chat, delay=0.5, force=True)
-        return None
+        return
 
     # ── Panel button callbacks ───────────────────────────────────────────
 

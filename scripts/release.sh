@@ -123,7 +123,7 @@ if not jobs:
     raise SystemExit(f"GitHub Actions run {run_id} returned no jobs; refusing to tag.")
 required = (
     "test-minimum-core", "test", "test-current-core",
-    "upload-portability", "security", "dependency-audit",
+    "Native upload portability", "security", "dependency-audit",
 )
 names = [str(job.get("name", "")) for job in jobs]
 missing = [

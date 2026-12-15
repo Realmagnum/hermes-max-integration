@@ -1601,11 +1601,14 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         except Exception:  # noqa: BLE001 — persistence failure must not break messaging
             logger.debug("MAX: failed to persist muted chats to %s", path)
 
-    async def _acquire_rate_limit(self, chat_id: str) -> None:
+    _POLL_FAILED_BATCH_MAX_SKIP = 50
+    _POLL_FAILED_BATCH_TTL = 300.0
+
+    async def _acquire_rate_limit(self, chat_id: str, *, priority: str = "normal") -> None:
         """Acquire outbound rate-limiter slot if configured."""
         limiter = getattr(self, "_rate_limiter", None)
         if limiter is not None:
-            await limiter.acquire(chat_id)
+            await limiter.acquire(chat_id, priority=priority)
 
     async def disconnect(self) -> None:
         """Shut down the adapter (idempotent, tolerates partial-init state)."""
@@ -1676,6 +1679,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
     def _complete_poll_event(self, batch: dict[str, Any], ok: bool) -> None:
         if not ok:
             batch["failed"] = True
+            batch.setdefault("failed_at", time.monotonic())
         batch["remaining"] = max(0, int(batch.get("remaining", 0)) - 1)
         self._confirm_poll_batches()
 
@@ -1684,11 +1688,23 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         while self._poll_ack_batches:
             head = self._poll_ack_batches[0]
             if head.get("failed"):
-                # Keep the failed batch as the persisted boundary; later
-                # completed batches cannot skip past it and are discarded to
-                # bound memory. A restart re-fetches from the older marker.
-                if len(self._poll_ack_batches) > 1:
-                    del self._poll_ack_batches[1:]
+                # Bound head-of-line blocking: a single failed batch blocks
+                # immediate marker advancement, but after enough subsequent
+                # healthy batches (or TTL expiry) we advance past it so one
+                # handler exception cannot freeze marker persistence forever.
+                subsequent = len(self._poll_ack_batches) - 1
+                failed_at = float(head.get("failed_at") or 0.0)
+                expired = failed_at > 0 and (time.monotonic() - failed_at) >= self._POLL_FAILED_BATCH_TTL
+                if subsequent >= self._POLL_FAILED_BATCH_MAX_SKIP or (subsequent > 0 and expired):
+                    logger.warning(
+                        "MAX: advancing poll marker past failed batch %s after %d subsequent batches",
+                        head.get("marker"),
+                        subsequent,
+                    )
+                    self._poll_ack_batches.pop(0)
+                    continue
+                if len(self._poll_ack_batches) > 100:
+                    del self._poll_ack_batches[1:-100]
                 return
             if int(head.get("remaining", 0)) > 0:
                 return
@@ -4062,11 +4078,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             "message": {
                 "text": text[:MAX_MESSAGE_LENGTH],
                 "format": "markdown",
+                "attachments": [],
             }
         }
         client = None
         try:
-            await self._acquire_rate_limit(chat_id or "callback")
+            await self._acquire_rate_limit(chat_id or "callback", priority="critical")
             client = await self._ensure_http_client()
             resp = await client.post(
                 f"{MAX_API_BASE}/answers",

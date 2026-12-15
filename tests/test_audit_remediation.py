@@ -347,3 +347,38 @@ async def test_webhook_invalid_secret_flood_does_not_rate_limit_valid_sender():
         assert ok.status == 200
     finally:
         await client.close()
+
+
+def test_poll_marker_recovers_after_failed_batch_max_skip(make_adapter, tmp_path):
+    import time
+
+    a = make_adapter()
+    a._poll_state_path = tmp_path / "poll.json"
+    a._POLL_FAILED_BATCH_MAX_SKIP = 3
+    a._poll_ack_batches = [
+        {"marker": 100, "remaining": 0, "failed": True, "failed_at": time.monotonic()},
+        {"marker": 101, "remaining": 0, "failed": False},
+        {"marker": 102, "remaining": 0, "failed": False},
+    ]
+    a._confirm_poll_batches()
+    assert a._load_poll_marker() == 0
+
+    a._poll_ack_batches.append({"marker": 103, "remaining": 0, "failed": False})
+    a._confirm_poll_batches()
+    assert a._load_poll_marker() == 103
+
+
+@pytest.mark.asyncio
+async def test_answer_callback_uses_critical_priority_and_clears_attachments(make_adapter, max_api):
+    a = make_adapter()
+    a._rate_limiter.acquire = AsyncMock()
+    max_api.route("POST", "/answers", 200, {"success": True})
+    res = await a._answer_callback(
+        {"callback": {"callback_id": "cb-1"}},
+        chat_id="user:42",
+        text="Approved",
+    )
+    assert res.success is True
+    a._rate_limiter.acquire.assert_awaited_once_with("user:42", priority="critical")
+    sent_body = max_api.json_body(max_api.calls("POST", "/answers")[-1])
+    assert sent_body["message"]["attachments"] == []

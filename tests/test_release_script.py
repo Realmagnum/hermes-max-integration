@@ -13,7 +13,7 @@ def test_release_script_requires_a_successful_github_ci_run_for_exact_head() -> 
     assert 'actions/runs/$CI_RUN_ID' in SCRIPT
     assert 'run_sha != expected_sha' in SCRIPT
     assert 'required = (' in SCRIPT
-    for job in ("test-minimum-core", "test", "test-current-core", "upload-portability", "security", "dependency-audit"):
+    for job in ("test-minimum-core", "test", "test-current-core", "Native upload portability", "security", "dependency-audit"):
         assert f'"{job}"' in SCRIPT
     assert "if missing or failed:" in SCRIPT
     assert "git fetch --quiet origin main --tags" in SCRIPT
