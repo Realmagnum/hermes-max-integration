@@ -643,6 +643,9 @@ class TestStatusPanelCoreIntegration:
         a._schedule_status_panel_refresh.assert_called_with("user:42", delay=0.5, force=True)
 
         # Session picked
+        import asyncio
+
+        monkeypatch.setattr(a, "register_post_delivery_callback", lambda _sk, cb: asyncio.create_task(cb()), raising=False)
         a._cross_session = True
         a._cross_session_users = {"42"}
         a._schedule_status_panel_refresh.reset_mock()
@@ -653,6 +656,7 @@ class TestStatusPanelCoreIntegration:
         record["rows"] = [{"id": "sess-2", "source": "max", "title": "Next"}]
         a._session_picker_state["s1"] = record
         await a._handle_session_callback("session:s1:pick:1", user_id="42", scoped_chat="user:42", message_id="mid-s1")
+        await asyncio.sleep(0)
         assert "user:42" not in a._panel_reasoning_overrides
         a._schedule_status_panel_refresh.assert_called_with("user:42", delay=0.5, force=True)
 
