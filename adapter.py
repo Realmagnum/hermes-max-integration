@@ -2247,6 +2247,19 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             ).strip()
             if replied_mid:
                 await self._maybe_offer_reply_session_switch(scoped_chat_id, user_id, replied_mid)
+        if text:
+            cmd_parts = text.strip().split()
+            cmd_head = cmd_parts[0].lower() if cmd_parts else ""
+            if cmd_head in {"/new", "/reset"}:
+                self._clear_panel_reasoning_override(scoped_chat_id)
+            elif cmd_head == "/reasoning" and len(cmd_parts) >= 2:
+                persist_global = "--global" in cmd_parts[1:]
+                non_flag = [p for p in cmd_parts[1:] if p != "--global"]
+                if non_flag:
+                    self._note_panel_reasoning_selection(
+                        scoped_chat_id, non_flag[0], persist_global=persist_global,
+                    )
+                    self._schedule_status_panel_refresh(scoped_chat_id, delay=1.0, force=True)
         self._schedule_status_panel_refresh(scoped_chat_id)
 
         return MessageEvent(
@@ -3861,6 +3874,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return await self._handle_panel_callback(data, user_id, scoped_chat_id, message_id)
         elif prefix == "panel_appr":
             return await self._handle_panel_approval_callback(data, user_id, scoped_chat_id, message_id)
+        elif prefix == "choice":
+            return await self._handle_choice_callback(data, user_id, scoped_chat_id, message_id)
         elif prefix == "rply":
             return await self._handle_reply_switch_callback(data, user_id, scoped_chat_id, message_id)
         else:

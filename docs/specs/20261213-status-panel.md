@@ -37,3 +37,9 @@ Assumptions / dependencies:
   - Changed `status_panel` / `MAX_STATUS_PANEL` default from `false` to `true` (opt-out via `false`) in `adapter.py`, `mixins/status_panel.py`, `plugin.yaml`, `docs/setup.md`, `docs/setup_RU.md`, and `tests/test_status_panel.py` (added `test_opt_out_via_env_and_extra`).
   - Verification: `pytest tests/test_status_panel.py tests/test_adapter.py tests/test_model_picker.py tests/test_lifecycle.py tests/test_olympus_compat.py tests/test_voice_after_text.py tests/test_send_transport_recovery.py` — **119 passed**.
   - Doc & diff checks: `scripts/check-config-reference.py` (**passed**, 48/48 env vars), `scripts/check-ru-en-parity.py` (**passed**, 0 problems), `scripts/check_docs_links.py` (**passed**, 0 broken links), `git diff --check` (**passed**).
+- **2026-12-16 (Core integration polish)**:
+  - Added `send_choice_picker` + `_handle_choice_callback` (`choice:*`) in `mixins/status_panel.py` and `adapter.py` so `/reasoning` (and `/fast`) renders interactive buttons instead of text fallback.
+  - Added per-chat `_panel_reasoning_overrides` tracking (for `/reasoning`, `choice:*`, `/new`, `/reset`, and session switches) and `display.platforms.max.show_reasoning` precedence in `_collect_status_panel_snapshot`.
+  - Updated `_read_session_entry_dict` to query `SessionDB.load_gateway_routing_entries()` (`state.db`) first before falling back to `sessions.json`.
+  - Wired instant forced panel refresh into `_on_model_picked` (`mixins/models.py`) and `_handle_session_callback` (`mixins/sessions.py`).
+  - Verification: `pytest tests/test_status_panel.py` (**22 passed**), plugin-loader import check (`PLUGIN_LOADER_OK`), and doc/diff checks (**passed**).

@@ -31,6 +31,11 @@ STATUS_PANEL_ACTIVE_WINDOW = 900.0
 STATUS_PANEL_REFRESH_COOLDOWN = 2.0
 STATUS_PANEL_DEBOUNCE_SECONDS = 1.5
 APPROVAL_PICKER_TTL_SECONDS = 300.0
+CHOICE_PICKER_TTL_SECONDS = 300.0
+_REASONING_EFFORT_VALUES = frozenset({
+    "none", "off", "false", "disabled",
+    "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+})
 
 
 def _clean_panel_text(value: object, limit: int = 48) -> str:
@@ -91,6 +96,8 @@ class StatusPanelMixin(MaxBaseMixin):
         self._status_panel_loop_task: asyncio.Task | None = None
         self._status_panel_refresh_cooldowns: dict[str, float] = {}
         self._panel_approval_pickers: dict[str, dict[str, Any]] = {}
+        self._choice_pickers: dict[str, dict[str, Any]] = {}
+        self._panel_reasoning_overrides: dict[str, str] = {}
         self._status_panel_pin_warned: set[str] = set()
         self._load_status_panels()
 
@@ -170,7 +177,57 @@ class StatusPanelMixin(MaxBaseMixin):
         except Exception:  # noqa: BLE001 — best-effort config read
             return {}
 
+    def _note_panel_reasoning_selection(
+        self, scoped_chat: str, raw_value: str, *, persist_global: bool = False,
+    ) -> None:
+        """Track per-chat reasoning overrides for the status panel."""
+        if not scoped_chat:
+            return
+        value = (raw_value or "").strip().lower()
+        if value == "reset" or persist_global:
+            self._panel_reasoning_overrides.pop(scoped_chat, None)
+        elif value in {"none", "off", "false", "disabled"}:
+            self._panel_reasoning_overrides[scoped_chat] = "off"
+        elif value in {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}:
+            self._panel_reasoning_overrides[scoped_chat] = value
+
+    def _clear_panel_reasoning_override(self, scoped_chat: str) -> None:
+        if scoped_chat and hasattr(self, "_panel_reasoning_overrides"):
+            self._panel_reasoning_overrides.pop(scoped_chat, None)
+
     def _read_session_entry_dict(self, scoped_chat: str, session_key: str) -> dict[str, Any]:
+        # Primary store (Hermes v1.0+): state.db gateway_routing table
+        try:
+            from hermes_state import SessionDB
+
+            db = SessionDB()
+            try:
+                raw_entries = db.load_gateway_routing_entries()
+            finally:
+                db.close()
+            if isinstance(raw_entries, dict):
+                if session_key and session_key in raw_entries:
+                    parsed = json.loads(raw_entries[session_key])
+                    if isinstance(parsed, dict):
+                        return parsed
+                for raw_json in raw_entries.values():
+                    try:
+                        entry = json.loads(raw_json)
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    origin = entry.get("origin")
+                    if (
+                        isinstance(origin, dict)
+                        and str(origin.get("platform") or "").lower() == "max"
+                        and str(origin.get("chat_id") or "") == scoped_chat
+                    ):
+                        return entry
+        except Exception:  # noqa: BLE001 — fall back to sessions.json
+            pass
+
+        # Fallback: legacy sessions.json mirror
         sessions_path = self._panel_hermes_home() / "sessions" / "sessions.json"
         if not sessions_path.is_file():
             return {}
@@ -183,8 +240,8 @@ class StatusPanelMixin(MaxBaseMixin):
         if session_key and isinstance(raw.get(session_key), dict):
             return raw[session_key]
         # Fallback: match by origin.chat_id and platform == max
-        for entry in raw.values():
-            if not isinstance(entry, dict):
+        for key, entry in raw.items():
+            if str(key).startswith("_") or not isinstance(entry, dict):
                 continue
             origin = entry.get("origin")
             if not isinstance(origin, dict):
@@ -252,14 +309,23 @@ class StatusPanelMixin(MaxBaseMixin):
 
         agent_cfg = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
         display_cfg = cfg.get("display") if isinstance(cfg.get("display"), dict) else {}
-        raw_effort = agent_cfg.get("reasoning_effort")
-        if raw_effort is False:
-            reasoning_effort = "off"
-        elif raw_effort in (None, ""):
-            reasoning_effort = "default"
+        override_effort = getattr(self, "_panel_reasoning_overrides", {}).get(scoped_chat)
+        if override_effort:
+            reasoning_effort = override_effort
         else:
-            reasoning_effort = str(raw_effort).strip().lower()
-        show_reasoning = bool(display_cfg.get("show_reasoning", False))
+            raw_effort = agent_cfg.get("reasoning_effort")
+            if raw_effort is False:
+                reasoning_effort = "off"
+            elif raw_effort in (None, ""):
+                reasoning_effort = "default"
+            else:
+                reasoning_effort = str(raw_effort).strip().lower()
+        platforms_display = display_cfg.get("platforms") if isinstance(display_cfg.get("platforms"), dict) else {}
+        max_display = platforms_display.get("max") if isinstance(platforms_display.get("max"), dict) else {}
+        if isinstance(max_display.get("show_reasoning"), bool):
+            show_reasoning = bool(max_display["show_reasoning"])
+        else:
+            show_reasoning = bool(display_cfg.get("show_reasoning", False))
 
         approvals_cfg = cfg.get("approvals") if isinstance(cfg.get("approvals"), dict) else {}
         approval_mode = str(approvals_cfg.get("mode") or "manual").strip().lower()
@@ -722,6 +788,122 @@ class StatusPanelMixin(MaxBaseMixin):
             return self._panel_command_event(scoped_chat, user_id, "/yolo")
         return None
 
+    # ── Generic Choice Picker (for Core /reasoning, /fast, etc.) ─────────
+
+    async def send_choice_picker(
+        self,
+        chat_id: str,
+        title: str,
+        choices: list[dict[str, Any]],
+        session_key: str,
+        on_choice_selected,
+        metadata: dict[str, Any] | None = None,
+    ):
+        """Send an interactive choice picker with callback buttons (Core contract)."""
+        from gateway.platforms.base import SendResult
+
+        if not self._http_client:
+            return SendResult(success=False, error="Not connected")
+
+        scope = str(chat_id)
+        owner = self._model_picker_owner(scope, metadata, session_key)
+        if not owner:
+            return SendResult(success=False, error="Choice picker requester is unknown")
+
+        interaction_id = uuid.uuid4().hex[:12]
+        choice_values: list[str] = []
+        buttons: list[list[dict[str, str]]] = []
+        row: list[dict[str, str]] = []
+        for idx, item in enumerate(choices[:30]):
+            val = str(item.get("value") or "")
+            label = str(item.get("label") or val)[:36]
+            tag = " ✅" if item.get("is_current") else ""
+            choice_values.append(val)
+            row.append({
+                "type": "callback",
+                "text": f"{label}{tag}"[:40],
+                "payload": f"choice:{interaction_id}:{idx}",
+            })
+            if len(row) >= 2:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+        buttons.append([{
+            "type": "callback",
+            "text": "❌ Отмена",
+            "payload": f"choice:{interaction_id}:cancel",
+        }])
+
+        reply_to = (metadata or {}).get("reply_to_message_id") if metadata else None
+        res = await self._post_interactive(scope, str(title)[:MAX_MESSAGE_LENGTH], buttons, reply_to=reply_to)
+        if res.success and res.message_id:
+            self._choice_pickers[interaction_id] = {
+                "owner_user_id": str(owner),
+                "chat_id": scope,
+                "message_id": str(res.message_id),
+                "choices": choice_values,
+                "on_choice_selected": on_choice_selected,
+                "expires_at": time.monotonic() + CHOICE_PICKER_TTL_SECONDS,
+            }
+        return res
+
+    async def _handle_choice_callback(
+        self,
+        data: str,
+        user_id: str,
+        scoped_chat: str,
+        message_id: str,
+    ):
+        """Handle `choice:<interaction_id>:<idx|cancel>` callback."""
+        parts = data.split(":", 2)
+        if len(parts) < 3:
+            return None
+        interaction_id = parts[1]
+        token = parts[2]
+
+        record = self._choice_pickers.get(interaction_id)
+        if not record:
+            return None
+        if time.monotonic() >= float(record.get("expires_at") or 0):
+            self._choice_pickers.pop(interaction_id, None)
+            return None
+        if (
+            str(record.get("owner_user_id") or "") != str(user_id)
+            or str(record.get("chat_id") or "") != str(scoped_chat)
+            or not message_id
+            or str(record.get("message_id") or "") != str(message_id)
+        ):
+            return None
+
+        self._choice_pickers.pop(interaction_id, None)
+        await self._remove_picker_message(scoped_chat, message_id, "✅ Выбор завершён")
+        if token == "cancel":
+            return None
+
+        try:
+            idx = int(token)
+        except ValueError:
+            return None
+        choices = record.get("choices") or []
+        if not 0 <= idx < len(choices):
+            return None
+
+        value = str(choices[idx])
+        cb = record.get("on_choice_selected")
+        if cb is not None:
+            try:
+                result_text = await cb(scoped_chat, value)
+            except Exception as exc:  # noqa: BLE001 — adapter must not crash on Core callback
+                result_text = f"❌ Ошибка: {exc}"
+            if result_text:
+                await self.send(scoped_chat, str(result_text))
+
+        if value.lower() in _REASONING_EFFORT_VALUES or value.lower() == "reset":
+            self._note_panel_reasoning_selection(scoped_chat, value)
+        self._schedule_status_panel_refresh(scoped_chat, delay=0.5, force=True)
+        return None
+
     # ── Panel button callbacks ───────────────────────────────────────────
 
     async def _handle_panel_callback(
@@ -753,13 +935,17 @@ class StatusPanelMixin(MaxBaseMixin):
             await self.ensure_status_panel(scoped_chat, force=True, explicit=True)
             return None
 
-        if action == "model":
-            self._schedule_status_panel_refresh(scoped_chat, delay=3.0)
-            return self._panel_command_event(scoped_chat, user_id, "/model")
-
-        if action == "reasoning":
-            self._schedule_status_panel_refresh(scoped_chat, delay=3.0)
-            return self._panel_command_event(scoped_chat, user_id, "/reasoning")
+        if action in {"model", "reasoning"}:
+            ev = self._panel_command_event(scoped_chat, user_id, f"/{action}")
+            try:
+                sk = self._source_session_key(ev.source)
+            except Exception:  # noqa: BLE001 — best-effort owner binding
+                sk = ""
+            if sk and hasattr(self, "_remember_interaction_owner"):
+                self._remember_interaction_owner(
+                    session_key=sk, chat_id=scoped_chat, user_id=user_id,
+                )
+            return ev
 
         if action == "approval":
             if not self._panel_admin_allowed(scoped_chat, user_id):

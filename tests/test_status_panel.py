@@ -462,3 +462,196 @@ class TestStatusPanelCallbacksAndCommands:
 
         ev = await a._on_callback(_cb_update("panel:approval", user_id=99, chat_id=100, chat_type="chat", mid="mid-panel-1"))
         assert ev is None
+
+
+class TestStatusPanelCoreIntegration:
+    """Real snapshot collection (state.db + sessions.json + config.yaml), choice picker, and instant refresh."""
+
+    def test_real_snapshot_reads_state_db_and_platform_show_reasoning(self, tmp_path, monkeypatch):
+        cfg = PlatformConfig(enabled=True, token="t", extra={"token": "t", "allowed_users": ["42"]})
+        a = adapter.MaxAdapter(cfg)
+        hermes_home = tmp_path / "hermes_home"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "model:\n"
+            "  default: claude-sonnet-4\n"
+            "  provider: anthropic\n"
+            "  context_length: 200000\n"
+            "agent:\n"
+            "  reasoning_effort: low\n"
+            "display:\n"
+            "  show_reasoning: false\n"
+            "  platforms:\n"
+            "    max:\n"
+            "      show_reasoning: true\n"
+            "approvals:\n"
+            "  mode: smart\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(a, "_panel_hermes_home", lambda: hermes_home)
+
+        routing_entry = json.dumps({
+            "session_id": "sess-db-999",
+            "display_name": "DB Session",
+            "origin": {"platform": "max", "chat_id": "user:42"},
+            "model_override": {"model": "gpt-5", "provider": "openai"},
+            "yolo": True,
+            "last_prompt_tokens": 50000,
+            "total_tokens": 75000,
+        })
+
+        class _FakeDB:
+            def load_gateway_routing_entries(self):
+                return {"max:dm:42": routing_entry}
+
+            def get_session(self, sid):
+                assert sid == "sess-db-999"
+                return {"title": "DB Title", "message_count": 12}
+
+            def close(self):
+                return None
+
+        import hermes_state
+        monkeypatch.setattr(hermes_state, "SessionDB", _FakeDB)
+
+        snap = a._collect_status_panel_snapshot("user:42")
+        assert snap["session_id"] == "sess-db-999"
+        assert snap["title"] == "DB Title"
+        assert snap["model"] == "gpt-5"
+        assert snap["provider"] == "openai"
+        assert snap["reasoning_effort"] == "low"
+        assert snap["show_reasoning"] is True
+        assert snap["approval_mode"] == "smart"
+        assert snap["yolo"] is True
+        assert snap["context_used"] == 50000
+        assert snap["context_total"] == 200000
+        assert snap["message_count"] == 12
+
+        # Per-chat reasoning override takes precedence and clears on reset
+        a._note_panel_reasoning_selection("user:42", "high")
+        assert a._collect_status_panel_snapshot("user:42")["reasoning_effort"] == "high"
+        a._note_panel_reasoning_selection("user:42", "reset")
+        assert a._collect_status_panel_snapshot("user:42")["reasoning_effort"] == "low"
+
+    def test_real_snapshot_falls_back_to_sessions_json(self, tmp_path, monkeypatch):
+        cfg = PlatformConfig(enabled=True, token="t", extra={"token": "t"})
+        a = adapter.MaxAdapter(cfg)
+        hermes_home = tmp_path / "hermes_home"
+        (hermes_home / "sessions").mkdir(parents=True)
+        (hermes_home / "sessions" / "sessions.json").write_text(
+            json.dumps({
+                "_README": "metadata",
+                "max:dm:42": {
+                    "session_id": "sess-json-1",
+                    "display_name": "JSON Session",
+                    "origin": {"platform": "max", "chat_id": "user:42"},
+                    "last_prompt_tokens": 1200,
+                },
+            }),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(a, "_panel_hermes_home", lambda: hermes_home)
+
+        class _EmptyDB:
+            def load_gateway_routing_entries(self):
+                return {}
+
+            def get_session(self, _sid):
+                return None
+
+            def close(self):
+                return None
+
+        import hermes_state
+        monkeypatch.setattr(hermes_state, "SessionDB", _EmptyDB)
+
+        snap = a._collect_status_panel_snapshot("user:42")
+        assert snap["session_id"] == "sess-json-1"
+        assert snap["title"] == "JSON Session"
+        assert snap["context_used"] == 1200
+
+    @pytest.mark.asyncio
+    async def test_send_choice_picker_and_callback_security(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        a.send = AsyncMock()
+        a._schedule_status_panel_refresh = MagicMock()
+        a._remember_interaction_owner(session_key="max:grp:-100", chat_id="chat:-100", user_id="42")
+
+        picker_resp = MagicMock()
+        picker_resp.status_code = 200
+        picker_resp.raise_for_status = MagicMock()
+        picker_resp.json.return_value = {"message": {"body": {"mid": "mid-choice-1"}}}
+        a._http_client.post = AsyncMock(return_value=picker_resp)
+
+        chosen: list[tuple[str, str]] = []
+
+        async def _on_choice(cid: str, val: str) -> str:
+            chosen.append((cid, val))
+            return f"Reasoning set to {val}"
+
+        res = await a.send_choice_picker(
+            chat_id="chat:-100",
+            title="Select reasoning effort",
+            choices=[
+                {"value": "low", "label": "low", "is_current": False},
+                {"value": "high", "label": "high", "is_current": True},
+            ],
+            session_key="max:grp:-100",
+            on_choice_selected=_on_choice,
+        )
+        assert res.success is True
+        assert len(a._choice_pickers) == 1
+        iid = next(iter(a._choice_pickers))
+
+        # Foreign user cannot consume owner's choice picker
+        await a._on_callback(
+            _cb_update(f"choice:{iid}:0", user_id=99, mid="mid-choice-1", chat_id=-100, chat_type="chat")
+        )
+        assert iid in a._choice_pickers
+        assert chosen == []
+
+        # Forged message_id rejected
+        await a._on_callback(
+            _cb_update(f"choice:{iid}:0", user_id=42, mid="mid-forged", chat_id=-100, chat_type="chat")
+        )
+        assert iid in a._choice_pickers
+
+        # Owner picks index 0 ("low") -> deletes picker, calls callback, updates override, schedules refresh
+        await a._on_callback(
+            _cb_update(f"choice:{iid}:0", user_id=42, mid="mid-choice-1", chat_id=-100, chat_type="chat")
+        )
+        assert iid not in a._choice_pickers
+        assert chosen == [("chat:-100", "low")]
+        assert a._panel_reasoning_overrides.get("chat:-100") == "low"
+        a.send.assert_awaited_once_with("chat:-100", "Reasoning set to low")
+        a._schedule_status_panel_refresh.assert_called_once_with("chat:-100", delay=0.5, force=True)
+
+    @pytest.mark.asyncio
+    async def test_model_picked_and_session_picked_trigger_instant_refresh(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        a.send = AsyncMock()
+        a.delete_message = AsyncMock()
+        a._schedule_status_panel_refresh = MagicMock()
+
+        # Model picked
+        a._model_picker_state["user:42"] = {
+            "owner_user_id": "42",
+            "model_msg_id": "mid-m1",
+            "on_model_selected": AsyncMock(return_value="Model switched"),
+        }
+        await a._on_model_picked("user:42", "gpt-5", "openai", "42")
+        a._schedule_status_panel_refresh.assert_called_with("user:42", delay=0.5, force=True)
+
+        # Session picked
+        a._cross_session = True
+        a._cross_session_users = {"42"}
+        a._schedule_status_panel_refresh.reset_mock()
+        a._panel_reasoning_overrides["user:42"] = "high"
+        record = a._register_interaction(
+            "session", "s1", owner_user_id="42", chat_id="user:42", message_id="mid-s1", ttl=100.0,
+        )
+        record["rows"] = [{"id": "sess-2", "source": "max", "title": "Next"}]
+        a._session_picker_state["s1"] = record
+        await a._handle_session_callback("session:s1:pick:1", user_id="42", scoped_chat="user:42", message_id="mid-s1")
+        assert "user:42" not in a._panel_reasoning_overrides
+        a._schedule_status_panel_refresh.assert_called_with("user:42", delay=0.5, force=True)

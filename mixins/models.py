@@ -332,6 +332,8 @@ class ModelPickerMixin(MaxBaseMixin):
             result_text = f"❌ Error switching model: {e}"
 
         await self.send(chat_id, result_text)
+        if hasattr(self, "_schedule_status_panel_refresh"):
+            self._schedule_status_panel_refresh(str(chat_id), delay=0.5, force=True)
         return None
 
     async def _on_model_back(self, chat_id: str, user_id: str) -> None:

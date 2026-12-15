@@ -37,3 +37,9 @@
   - Значение по умолчанию для `status_panel` / `MAX_STATUS_PANEL` изменено с `false` на `true` (отключение через `false`) в `adapter.py`, `mixins/status_panel.py`, `plugin.yaml`, `docs/setup.md`, `docs/setup_RU.md` и `tests/test_status_panel.py` (добавлен `test_opt_out_via_env_and_extra`).
   - Проверки: `pytest tests/test_status_panel.py tests/test_adapter.py tests/test_model_picker.py tests/test_lifecycle.py tests/test_olympus_compat.py tests/test_voice_after_text.py tests/test_send_transport_recovery.py` — **119 passed**.
   - Документация и diff: `scripts/check-config-reference.py` (**пройдена**, 48/48 env), `scripts/check-ru-en-parity.py` (**пройдена**, 0 проблем), `scripts/check_docs_links.py` (**пройдена**, 0 битых ссылок), `git diff --check` (**пройдена**).
+- **2026-12-16 (доработка интеграции с Hermes Core)**:
+  - Добавлены `send_choice_picker` и `_handle_choice_callback` (`choice:*`) в `mixins/status_panel.py` и `adapter.py`, чтобы `/reasoning` (и `/fast`) открывали интерактивный кнопочный пикер вместо текстового ответа.
+  - Добавлен трекинг сессионного `_panel_reasoning_overrides` (для `/reasoning`, `choice:*`, `/new`, `/reset` и смены сессии) и приоритет `display.platforms.max.show_reasoning` в `_collect_status_panel_snapshot`.
+  - `_read_session_entry_dict` переведён на чтение `SessionDB.load_gateway_routing_entries()` (`state.db`) в первую очередь с fallback на `sessions.json`.
+  - Мгновенное принудительное обновление панели подключено в `_on_model_picked` (`mixins/models.py`) и `_handle_session_callback` (`mixins/sessions.py`).
+  - Проверки: `pytest tests/test_status_panel.py` (**22 passed**), проверка импорта через plugin loader (`PLUGIN_LOADER_OK`), проверки документации и `git diff --check` (**пройдены**).

@@ -349,17 +349,24 @@ class SessionsMixin(MaxBaseMixin):
         except Exception:  # noqa: BLE001 — callbacks must fail safely on source conversion errors
             session_key = ""
 
+        if hasattr(self, "_clear_panel_reasoning_override"):
+            self._clear_panel_reasoning_override(scoped_chat)
+
         confirmation = self._session_confirmation(row, first, last, role)
         if session_key and hasattr(self, "register_post_delivery_callback"):
             async def _post_card() -> None:
                 await self.send(scoped_chat, confirmation)
                 await self._send_session_tail(scoped_chat, tail)
+                if hasattr(self, "_schedule_status_panel_refresh"):
+                    self._schedule_status_panel_refresh(scoped_chat, delay=0.5, force=True)
 
             self.register_post_delivery_callback(session_key, _post_card)
             event._max_session_confirmation = confirmation
         else:
             await self.send(scoped_chat, confirmation)
             await self._send_session_tail(scoped_chat, tail)
+            if hasattr(self, "_schedule_status_panel_refresh"):
+                self._schedule_status_panel_refresh(scoped_chat, delay=0.5, force=True)
         return event
 
     async def _remove_picker_message(self, chat_id: str, message_id: str, fallback: str) -> None:
