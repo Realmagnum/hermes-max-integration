@@ -854,6 +854,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             os.getenv("MAX_VOICE_AFTER_TEXT") or extra.get("voice_after_text", False), False)
         self._voice_after_text_tasks: set[asyncio.Task] = set()
         self._inbound_voice_at: dict[str, float] = {}
+        self._chat_voice_homes: dict[str, str] = {}
         self._inbound_voice_ttl: float = float(os.getenv("MAX_VOICE_INBOUND_TTL", "1800") or 1800)
         # Core is silent in the chat when its auto voice reply fails (log only). Opt in to a short
         # notice so a voice-first user learns why the voice is missing.
@@ -2358,6 +2359,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return None
 
         msg_type = self._derive_message_type(text, media_types)
+        self._remember_profile_home(scoped_chat_id)
         if msg_type == MessageType.VOICE:
             self._note_inbound_voice(scoped_chat_id)
 
@@ -3451,8 +3453,33 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         (``_voice_after_text_for_chat`` holds the real decision).
         """
         if self._voice_after_text:
+            self._remember_profile_home(chat_id)
             return False
         return super()._should_auto_tts_for_chat(chat_id)
+
+    def _remember_profile_home(self, chat_id: str) -> None:
+        """Capture the running turn's profile home while the scope is still bound (VAT-001).
+
+        Core probes the hook above at the start of every reply; the voice-after-text
+        task runs after the turn has released its scope and session vars, where the
+        tts tool's ``_load_tts_config`` falls back to the process-default config —
+        a profile-configured provider would synthesize with the built-in default.
+        """
+        try:
+            from hermes_scope import current_scope
+            scope = current_scope()
+            raw = getattr(scope, "home", None) if scope is not None else None
+            if callable(raw):
+                raw = raw()
+            home = str(raw) if raw else None
+        except Exception:  # noqa: BLE001 — best effort; without it the old behavior stands
+            home = None
+        if home and not os.path.isdir(home):
+            home = None
+        if home:
+            self._chat_voice_homes[chat_id] = home
+            while len(self._chat_voice_homes) > 1000:
+                self._chat_voice_homes.pop(next(iter(self._chat_voice_homes)))
 
     def _voice_after_text_for_chat(self, chat_id: str) -> bool:
         """Same decision as Core's ``_should_send_voice_reply`` (/voice sets, ``voice.auto_tts``,
@@ -3525,8 +3552,25 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             # reads them, so bind this chat for this task's context only.
             if not get_session_env("HERMES_SESSION_CHAT_ID"):
                 tokens = set_session_vars(platform=self.platform.value, chat_id=chat_id)
-            audio_path = build_auto_tts_output_path(self.platform)
-            raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text, output_path=audio_path)
+            # VAT-001: synthesize under the profile home captured while the turn's
+            # scope was alive, so the tool resolves the same provider config Core
+            # would have used inside the turn.
+            home = self._chat_voice_homes.get(chat_id)
+            home_token = None
+            if home:
+                from hermes_constants import (
+                    get_hermes_home_override,
+                    reset_hermes_home_override,
+                    set_hermes_home_override,
+                )
+                if get_hermes_home_override() != home:
+                    home_token = set_hermes_home_override(home)
+            try:
+                audio_path = build_auto_tts_output_path(self.platform)
+                raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text, output_path=audio_path)
+            finally:
+                if home_token is not None:
+                    reset_hermes_home_override(home_token)
             result = json.loads(raw)
             if not result.get("success"):
                 await self._voice_failure(chat_id, reply_to, "tts", f"TTS: {result.get('error')}")

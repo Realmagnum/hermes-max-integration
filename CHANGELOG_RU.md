@@ -18,6 +18,7 @@
 - **Исходящий rate-limiter (`RLIM-001–003`):** ограниченный per-chat (2 req/s) и глобальный (30 req/s) token-bucket лимитер (`mixins/rate_limit.py`) с приоритетным каналом `priority="critical"` для approvals и clarify. [RLIM-001–003](docs/specs/20261213-outbound-rate-limiter_RU.md).
 - **Таймерный `/mute` и CSV-экспорт больших таблиц (`MTC-001–003`):** per-chat `/mute 30m|2h|1d` с автоистечением и `/unmute`, а также опциональный UTF-8-SIG `.csv` для больших Markdown-таблиц (`MAX_TABLE_CSV_MIN_ROWS`). [MTC-001–003](docs/specs/20261213-timed-mute-and-table-csv_RU.md).
 - **Reply-маршрутизация сессий (`RPLY-001–003`):** персистентный LRU-индекс (`mid -> session_id`) в `mixins/reply_routing.py` с owner-bound кнопкой быстрого переключения при реплае на сообщение из другой сессии. [RPLY-001–003](docs/specs/20261213-reply-session-routing_RU.md).
+- **Профильный scope voice-after-text (`VAT-001`):** фоновая озвучка ответов синтезируется под profile home, захваченным пока ingress ещё в scope (ограниченный per-chat FIFO; `Scope.home` вызывается, если это метод; несуществующие каталоги отбрасываются), и перевязывается через `set_hermes_home_override` вокруг `text_to_speech_tool`. Раньше отделённая задача резолвила конфиг процесса: профильный TTS-провайдер игнорировался, встроенный edge-голос озвучивал только англоязычные фрагменты, пропуская кириллицу, или падал с "No audio was received". Без захвата (флаг включён на живой системе, рестарт, redelivery) поведение не меняется. Регрессия: `tests/test_voice_after_text.py`.
 
 ## [2.12.0] — 2026-12-11
 

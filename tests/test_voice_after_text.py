@@ -396,3 +396,64 @@ async def test_failure_notice_distinguishes_tts_from_upload(make_adapter, monkey
     assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
     await _settle(a)
     assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["text"] == "⚠️ Не получилось отправить сгенерированный голосовой ответ."
+
+
+async def test_vat_001_synthesis_runs_under_captured_profile_home(make_adapter, monkeypatch, tmp_path):
+    """Outside the turn the tts tool resolves the process-default config; the task
+    must re-bind the profile home captured while Core's probe was in scope."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    home = str(tmp_path / "profile-alex")
+    (tmp_path / "profile-alex").mkdir()
+
+    class _Scope:
+        def home(self):
+            return home
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: _Scope())
+    assert a._should_auto_tts_for_chat("chat:-100") is False  # Core's probe captures
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: None)  # the turn is over
+
+    from hermes_constants import get_hermes_home_override
+
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls, identity=get_hermes_home_override)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+
+    assert len(calls) == 1
+    assert calls[0]["identity"] == home  # the tool saw the chat's profile home
+
+
+async def test_vat_001_without_capture_keeps_process_config(make_adapter, monkeypatch):
+    """No probe happened (flag off earlier, restart, redelivery): behavior is unchanged."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: None)
+
+    from hermes_constants import get_hermes_home_override
+
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls, identity=get_hermes_home_override)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+
+    assert len(calls) == 1
+    assert calls[0]["identity"] is None
+
+
+async def test_vat_001_nonexistent_home_is_never_bound(make_adapter, monkeypatch, tmp_path):
+    """A scope value that is not an existing directory must not poison the override."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+
+    class _Scope:
+        def home(self):
+            return str(tmp_path / "ghost")
+
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: _Scope())
+    a._should_auto_tts_for_chat("chat:-100")
+    assert a._chat_voice_homes == {}
