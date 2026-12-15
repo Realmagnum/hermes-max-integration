@@ -4,7 +4,7 @@ See [group access and ID discovery](group-access.md) for trusted/mixed groups an
 
 Minimum supported Core: **>=0.21.4**. Minimum supported Python: **>=3.12** (verified on Python 3.12 with minimum Core 0.21.4 and Python 3.14 with current Core; Python 3.11 is not supported). The exact released fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` uses Python 3.12 because that release requires Python >=3.11,<3.14. Later baseline/current fixtures use Python 3.14. The isolated minimum-Core candidate passed its full suite and dependency compatibility checks on 2026-10-13; the dated results and limits are recorded in [catalog acceptance evidence](specs/20261013-catalog-review-137501.md).
 
-The current suite collects **1743 tests**; `python scripts/check-doc-claims.py` verifies this count. Collection is not a test pass and does not refresh historical candidate evidence.
+The current suite collects **1741 tests**; `python scripts/check-doc-claims.py` verifies this count. Collection is not a test pass and does not refresh historical candidate evidence.
 
 MAX agent replies containing only MEDIA markers receive the first filename through the public Core output hook before delivery. Direct attachment sends also use a filename, or `File` when unavailable; authored captions are preserved. See [caption contracts](specs/20261013-media-caption.md). Direct `hermes send -t max "MEDIA:/path/report.pdf"` and cron delivery work out of the box via `StandaloneSendPolicy` on current Core; only legacy Core `0.21.4` without `StandaloneSendPolicy` still requires accompanying text (`report.pdf MEDIA:/path/report.pdf`).
 
@@ -41,6 +41,7 @@ Expect `handler=plugin`, `reason=owner_picker_ready`, `dispatch_matches_policy=t
 | `MAX_ALLOW_ALL_USERS` | ❌ | `false` | Allow all users |
 | `MAX_GROUP_ALLOWED_USERS` | ❌ | — | Users allowed in groups |
 | `MAX_GROUP_ALLOWED_CHATS` | ❌ | — | Groups allowed for bot |
+| `MAX_GROUP_ADMIN_USERS` | ❌ | — | Explicit group admin user IDs allowed to change group approvals/YOLO/mute/status panel; empty denies group admin actions |
 | `MAX_TABLE_AS_IMAGE` | ❌ | `false` | Render tables as PNG (local Chromium via CDP; Pillow fallback). Dense Pillow tables may use up to 3600 px of width without shrinking type; tables that fit no layout fall back to text. |
 | `MAX_TABLE_LAYOUT` | ❌ | `auto` | Layout: `auto`, `table`, or `cards`; overrides `platforms.max.table_layout` |
 | `MAX_HOME_CHANNEL` | ❌ | — | Default channel for cron/send_message |
@@ -63,16 +64,16 @@ Expect `handler=plugin`, `reason=owner_picker_ready`, `dispatch_matches_policy=t
 | `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Status panel mode in DM chats where MAX API has no pin: `anchor`, `repost`, or `off` |
 | `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Automatically create the status panel on first chat activity when `MAX_STATUS_PANEL=true` |
 | `MAX_DEDUP_TTL` | ❌ | `300` | Incoming-event deduplication TTL in seconds |
-| `MAX_DEDUP_MAX` | ❌ | `4096` | Maximum number of deduplication keys |
-| `MAX_QUEUE_MAXSIZE` | ❌ | `100` | Maximum incoming-event queue size |
+| `MAX_DEDUP_MAX` | ❌ | `5000` | Maximum number of deduplication keys |
+| `MAX_QUEUE_MAXSIZE` | ❌ | `1000` | Maximum incoming-event queue size |
 | `MAX_MAX_CONCURRENCY` | ❌ | `8` | Incoming-event handling concurrency |
-| `MAX_OVERLOAD_POLICY` | ❌ | `drop-oldest` | Queue policy: `drop-oldest` or `drop-newest` |
+| `MAX_OVERLOAD_POLICY` | ❌ | `drop_oldest` | Queue policy: `drop_oldest` or `drop_newest` |
 | `MAX_DOWNLOAD_ALLOWED_HOSTS` | ❌ | — | Strict operator download-host allowlist |
 | `MAX_TRUSTED_DOWNLOAD_HOSTS` | ❌ | `.max.ru,.oneme.ru` | HTTPS hosts eligible for `Authorization` |
 | `MAX_INBOUND_MEDIA_MAX_BYTES` | ❌ | `52428800` | Per-inbound-attachment byte limit |
 | `MAX_INBOUND_MEDIA_TOTAL_BYTES` | ❌ | `104857600` | Per-update aggregate attachment byte limit |
 | `MAX_INBOUND_MEDIA_MAX_ATTACHMENTS` | ❌ | `10` | Per-update attachment count limit |
-| `MAX_INBOUND_MEDIA_TIMEOUT` | ❌ | `30` | Inbound-media download timeout in seconds |
+| `MAX_INBOUND_MEDIA_TIMEOUT` | ❌ | `60` | Inbound-media download timeout in seconds |
 | `MAX_INBOUND_MEDIA_CONCURRENCY` | ❌ | `4` | Inbound-media download concurrency |
 | `MAX_MEDIA_READY_ATTEMPTS` | ❌ | `8` | Outbound attachment readiness attempts (1–12); HTTP 400 attachment.not.ready only |
 | `MAX_MEDIA_READY_TIMEOUT` | ❌ | `90` | Readiness budget including POST time, seconds (0.1–300), after upload |
@@ -110,6 +111,7 @@ YAML keys are promoted to adapter `extra`; environment values take precedence.
 | `group_policy` | `MAX_GROUP_POLICY` | Group policy: `allowlist`, `closed` or `open` |
 | `group_allow_from` | `MAX_GROUP_ALLOWED_USERS` | Allowed group users |
 | `group_allow_chats` | `MAX_GROUP_ALLOWED_CHATS` | Allowed groups |
+| `group_allow_admin_from` | `MAX_GROUP_ADMIN_USERS` | Explicit group admin IDs for approvals/YOLO/mute/status panel; list or comma-separated (empty = none) |
 | `cross_session` | `MAX_CROSS_SESSION` | Enable cross-platform sessions |
 | `cross_session_users` | `MAX_CROSS_SESSION_USERS` | Owners allowed to use cross-platform sessions |
 | `sessions_limit` | `MAX_SESSIONS_LIMIT` | List/search count, default 10 |

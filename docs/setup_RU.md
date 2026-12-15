@@ -4,7 +4,7 @@
 
 Минимальный поддерживаемый Core: **>=0.21.4**. Минимальный поддерживаемый Python: **>=3.12** (проверено на Python 3.12 с minimum Core 0.21.4 и Python 3.14 с current Core; Python 3.11 не поддерживается). Точный релизный fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` использует Python 3.12: этот релиз требует Python >=3.11,<3.14. Более поздние baseline/current исходники используют Python 3.14. Изолированный кандидат с минимальным Core прошёл свою полную тестовую suite и проверку совместимости зависимостей 2026-10-13; датированные результаты и ограничения сохранены в [evidence приёмки каталога](specs/20261013-catalog-review-137501_RU.md).
 
-Версия плагина определяется в `plugin.yaml`. Текущая suite собирает **1743 теста**; `python scripts/check-doc-claims.py` проверяет это число. Collection не означает прохождение тестов и не обновляет историческое evidence кандидатов.
+Версия плагина определяется в `plugin.yaml`. Текущая suite собирает **1741 тест**; `python scripts/check-doc-claims.py` проверяет это число. Collection не означает прохождение тестов и не обновляет историческое evidence кандидатов.
 
 Ответы агента MAX только с MEDIA markers получают первое имя файла через публичный output hook Core до доставки. Прямая отправка вложений также использует имя файла либо `File`, если имя недоступно; авторские подписи сохраняются. См. [контракты подписей](specs/20261013-media-caption_RU.md). Прямой `hermes send -t max "MEDIA:/path/report.pdf"` и отправка из cron работают напрямую через `StandaloneSendPolicy` на актуальном Core; сопровождающий текст (`report.pdf MEDIA:/path/report.pdf`) требуется только на минимальном Core `0.21.4` без `StandaloneSendPolicy`.
 
@@ -41,6 +41,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_ALLOW_ALL_USERS` | ❌ | `false` | Разрешить всех пользователей |
 | `MAX_GROUP_ALLOWED_USERS` | ❌ | — | Пользователи, которым разрешён доступ в группы |
 | `MAX_GROUP_ALLOWED_CHATS` | ❌ | — | Группы, в которых боту разрешено работать |
+| `MAX_GROUP_ADMIN_USERS` | ❌ | — | Явный список ID администраторов групп для approvals/YOLO/mute/панели; пустое значение запрещает администрирование в группах |
 | `MAX_TABLE_AS_IMAGE` | ❌ | `false` | Рендерить таблицы в PNG (локальный Chromium через CDP, запасной вариант Pillow). Для плотных таблиц Pillow может расширить холст до 3600 пикселей, не уменьшая шрифт. Если ни одна раскладка не подходит, таблица отправляется текстом. |
 | `MAX_TABLE_LAYOUT` | ❌ | `auto` | Режим `auto`, `table` или `cards`; перекрывает `platforms.max.table_layout` |
 | `MAX_HOME_CHANNEL` | ❌ | — | Канал по умолчанию для cron/send_message |
@@ -63,16 +64,16 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Режим панели в личных чатах (где MAX API не поддерживает pin): `anchor`, `repost` или `off` |
 | `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Автоматически создавать панель при первой активности в чате, когда `MAX_STATUS_PANEL=true` |
 | `MAX_DEDUP_TTL` | ❌ | `300` | TTL дедупликации входящих событий в секундах |
-| `MAX_DEDUP_MAX` | ❌ | `4096` | Максимальное число ключей дедупликации |
-| `MAX_QUEUE_MAXSIZE` | ❌ | `100` | Максимальный размер очереди входящих событий |
+| `MAX_DEDUP_MAX` | ❌ | `5000` | Максимальное число ключей дедупликации |
+| `MAX_QUEUE_MAXSIZE` | ❌ | `1000` | Максимальный размер очереди входящих событий |
 | `MAX_MAX_CONCURRENCY` | ❌ | `8` | Параллелизм обработки входящих событий |
-| `MAX_OVERLOAD_POLICY` | ❌ | `drop-oldest` | Политика очереди: `drop-oldest` или `drop-newest` |
+| `MAX_OVERLOAD_POLICY` | ❌ | `drop_oldest` | Политика очереди: `drop_oldest` или `drop_newest` |
 | `MAX_DOWNLOAD_ALLOWED_HOSTS` | ❌ | — | Строгий список разрешённых оператором download-хостов |
 | `MAX_TRUSTED_DOWNLOAD_HOSTS` | ❌ | `.max.ru,.oneme.ru` | HTTPS-хосты, которым разрешён заголовок `Authorization` |
 | `MAX_INBOUND_MEDIA_MAX_BYTES` | ❌ | `52428800` | Лимит байтов одного входящего вложения |
 | `MAX_INBOUND_MEDIA_TOTAL_BYTES` | ❌ | `104857600` | Общий лимит размера вложений одного update, байт |
 | `MAX_INBOUND_MEDIA_MAX_ATTACHMENTS` | ❌ | `10` | Лимит числа вложений одного update |
-| `MAX_INBOUND_MEDIA_TIMEOUT` | ❌ | `30` | Таймаут загрузки входящего медиа в секундах |
+| `MAX_INBOUND_MEDIA_TIMEOUT` | ❌ | `60` | Таймаут загрузки входящего медиа в секундах |
 | `MAX_INBOUND_MEDIA_CONCURRENCY` | ❌ | `4` | Параллелизм загрузки входящего медиа |
 | `MAX_MEDIA_READY_ATTEMPTS` | ❌ | `8` | Лимит попыток отправки вложения (1–12). Повтор только при HTTP 400 с кодом `attachment.not.ready` |
 | `MAX_MEDIA_READY_TIMEOUT` | ❌ | `90` | Общий лимит времени после загрузки файла, включая запросы POST (0,1–300 секунд) |
@@ -110,6 +111,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `group_policy` | `MAX_GROUP_POLICY` | Политика групп: `allowlist`, `closed` или `open` |
 | `group_allow_from` | `MAX_GROUP_ALLOWED_USERS` | Разрешённые пользователи групп |
 | `group_allow_chats` | `MAX_GROUP_ALLOWED_CHATS` | Разрешённые группы |
+| `group_allow_admin_from` | `MAX_GROUP_ADMIN_USERS` | Явные ID администраторов групп для approvals/YOLO/mute/панели; список или через запятую (пусто = никого) |
 | `cross_session` | `MAX_CROSS_SESSION` | Включить кроссплатформенные сессии |
 | `cross_session_users` | `MAX_CROSS_SESSION_USERS` | Владельцы, которым разрешены кроссплатформенные сессии |
 | `sessions_limit` | `MAX_SESSIONS_LIMIT` | Лимит списка и поиска, по умолчанию 10 |

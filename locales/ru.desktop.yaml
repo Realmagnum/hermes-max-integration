@@ -72,6 +72,10 @@ messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.label: "Разрешённые гр�
 messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.help: "Числовые ID чатов через запятую, без префикса chat:. Все заполненные списки должны совпасть."
 messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.placeholder: "777,888"
 
+messaging.fieldCopy.MAX_GROUP_ADMIN_USERS.label: "Администраторы групп"
+messaging.fieldCopy.MAX_GROUP_ADMIN_USERS.help: "ID пользователей через запятую для управления approvals/YOLO/mute/панелью в группах. Пустое значение запрещает групповое администрирование."
+messaging.fieldCopy.MAX_GROUP_ADMIN_USERS.placeholder: "123,456"
+
 messaging.fieldCopy.MAX_WEBHOOK_URL.label: "Публичный URL webhook"
 messaging.fieldCopy.MAX_WEBHOOK_URL.help: "Публичный HTTPS endpoint. Пустое значение выбирает long polling; host/port/path сами по себе не включают webhook."
 messaging.fieldCopy.MAX_WEBHOOK_URL.placeholder: "https://bot.example.com/max/webhook"

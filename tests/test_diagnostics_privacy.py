@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-def _run_diagnostics(tmp_path, monkeypatch, token=None, response=None, gateway_log=None):
+def _run_diagnostics(tmp_path, monkeypatch, token=None, response=None, gateway_log=None, *, args=None, extra_env=None):
     bash = shutil.which("bash")
     if sys.platform == "win32":
         bash = r"C:\Program Files\Git\bin\bash.exe"
@@ -57,6 +57,8 @@ def _run_diagnostics(tmp_path, monkeypatch, token=None, response=None, gateway_l
     )
     if token:
         env["MAX_BOT_TOKEN"] = token
+    if extra_env:
+        env.update({key: str(value) for key, value in extra_env.items()})
     command_path = commands.as_posix()
     if sys.platform == "win32":
         command_path = "/" + command_path[0].lower() + command_path[2:]
@@ -64,11 +66,11 @@ def _run_diagnostics(tmp_path, monkeypatch, token=None, response=None, gateway_l
     else:
         env["PATH"] = command_path + os.pathsep + env["PATH"]
     script = Path(__file__).resolve().parents[1] / "scripts" / "diagnose.sh"
-    args = [bash, script.as_posix()]
+    command = [bash, script.as_posix(), *(args or [])]
     if sys.platform == "win32":
         env["DIAG_SCRIPT"] = script.as_posix()
-        args = [bash, "-c", 'export PATH="$MOCK_COMMANDS:/usr/bin:/bin"; exec bash "$DIAG_SCRIPT"']
-    result = subprocess.run(args, env=env, text=True, capture_output=True, timeout=20, check=False)
+        command = [bash, "-c", 'export PATH="$MOCK_COMMANDS:/usr/bin:/bin"; exec bash "$DIAG_SCRIPT" "$@"', "diagnose", *(args or [])]
+    result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=20, check=False)
     return result, trace.read_text(encoding="utf-8") if trace.exists() else ""
 
 
@@ -104,3 +106,36 @@ def test_diagnostics_accepts_real_long_polling_started_log(tmp_path, monkeypatch
     result, _ = _run_diagnostics(tmp_path, monkeypatch, token, gateway_log=log)
     assert "Polling record found" in result.stdout
     assert "no poll activity" not in result.stdout
+
+
+def test_diagnostics_uses_configured_webhook_port_and_exact_subscription_url(tmp_path, monkeypatch):
+    token = "test-environment-token-marker"
+    result, _ = _run_diagnostics(
+        tmp_path, monkeypatch, token,
+        response='{"subscriptions":[{"url":"https://example.com/max/webhook-other"}],"username":"test_bot"}',
+        extra_env={
+            "MAX_WEBHOOK_URL": "https://example.com/max/webhook",
+            "MAX_WEBHOOK_PORT": "9999",
+        },
+        gateway_log="MAX: connected as @test_bot (id=1)\n",
+    )
+    assert "Webhook port :9999 listening" in result.stdout
+    assert "Webhook port :8646" not in result.stdout
+    assert "subscription mismatch" in result.stdout
+    assert "fresh_final_after_seconds" not in result.stdout
+
+
+def test_diagnostics_send_preserves_negative_chat_id(tmp_path, monkeypatch):
+    token = "test-environment-token-marker"
+    result, trace = _run_diagnostics(
+        tmp_path, monkeypatch, token,
+        response='{"subscriptions":[],"username":"test_bot","message":{"body":{"mid":"sent-1"}}}',
+        extra_env={
+            "MAX_HOME_CHANNEL": "chat:-286610019",
+            "MAX_RATE_GLOBAL": "100",
+        },
+        args=["--send"],
+    )
+    assert "E2E send test" in result.stdout
+    assert "chat_id=-286610019" in trace
+    assert "chat_id=286610019" not in trace

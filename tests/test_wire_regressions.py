@@ -212,10 +212,10 @@ class TestCallbackRouting:
             message_callback(f"exec:once:{approval_id}", mid="mid.bot.1")
         )
 
-        ack = max_api.calls("POST", "/messages")[-1]
-        assert max_api.params(ack) == {"user_id": str(DIALOG_USER_ID)}
-        assert "chat_id" not in max_api.params(ack)
-        assert "Approved (once)" in max_api.json_body(ack)["text"]
+        ack, = max_api.calls("POST", "/answers")
+        assert max_api.params(ack) == {"callback_id": "CALLBACK_ID"}
+        assert "Approved (once)" in max_api.json_body(ack)["message"]["text"]
+        assert max_api.calls("POST", "/messages") == []
 
     async def test_captured_group_callback_replies_to_the_group(
         self, make_adapter, max_api, monkeypatch
@@ -247,8 +247,10 @@ class TestCallbackRouting:
             _group_callback(f"exec:once:{approval_id}", mid="mid.bot.1")
         )
 
-        ack = max_api.calls("POST", "/messages")[-1]
-        assert max_api.params(ack) == {"chat_id": str(GROUP_CHAT_ID)}
+        ack, = max_api.calls("POST", "/answers")
+        assert max_api.params(ack) == {"callback_id": "CALLBACK_ID"}
+        assert "Approved (once)" in max_api.json_body(ack)["message"]["text"]
+        assert max_api.calls("POST", "/messages") == []
 
     async def test_captured_dialog_model_callback_reaches_picker_state(
         self, make_adapter, max_api
@@ -683,9 +685,10 @@ class TestExecApproval:
         assert event is None  # ack must not be injected into the AI context
         assert resolved == [("sess-1", "once")]
         assert approval_id not in a._exec_approval_state  # single use
-        ack = max_api.calls("POST", "/messages")[-1]
-        assert max_api.params(ack) == {"user_id": str(DIALOG_USER_ID)}
-        assert "Approved (once)" in max_api.json_body(ack)["text"]
+        ack, = max_api.calls("POST", "/answers")
+        assert max_api.params(ack) == {"callback_id": "CALLBACK_ID"}
+        assert "Approved (once)" in max_api.json_body(ack)["message"]["text"]
+        assert max_api.calls("POST", "/messages") == []
 
     async def test_unknown_approval_id_is_reported_without_resolving(
         self, make_adapter, max_api, monkeypatch

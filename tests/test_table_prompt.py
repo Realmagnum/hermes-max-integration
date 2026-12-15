@@ -47,7 +47,7 @@ def test_multimodal_message_uses_only_text_parts():
     assert table_prompt_context(platform='max', user_message=[content[0]]) is None
 
 @pytest.mark.parametrize(('message','mode'), [
-    ('это таблица а не список. есть два варианта отображения табличных данных.', 'cards'),
+    ('это таблица а не список. есть два варианта отображения табличных данных.', 'table'),
     ('Покажи список, не таблицу', 'cards'),
     ('Покажи таблицу, не список', 'table'),
     ('Покажи данные списком', 'cards'),

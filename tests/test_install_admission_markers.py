@@ -132,10 +132,11 @@ def test_platform_specific_declarations_carry_the_android_guard():
     )
 
 
-def test_platform_guarded_declarations_are_declared_at_all():
-    """The guard test above is vacuous if the packages are not declared anymore."""
+def test_obsolete_stt_extra_is_not_declared():
+    """STT belongs to Hermes Core; the plugin must not carry its old extra."""
+    assert "stt" not in PYPROJECT["project"].get("optional-dependencies", {})
     declared = {parsed(requirement)[0].lower() for _origin, requirement in declarations()}
-    assert "faster-whisper" in declared
+    assert "faster-whisper" not in declared
 
 
 def test_plugin_never_pins_exactly_a_distribution_core_pins_exactly():

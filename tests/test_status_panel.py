@@ -32,6 +32,7 @@ def _make_adapter(
         "token": "test-token",
         "allowed_users": ["42", "99"],
         "group_policy": "open",
+        "group_allow_admin_from": ["42"],
         "status_panel": True,
         "status_panel_interval": 60,
         "status_panel_dm_mode": "anchor",
@@ -452,7 +453,7 @@ class TestStatusPanelCallbacksAndCommands:
     @pytest.mark.asyncio
     async def test_group_panel_admin_guard_blocks_non_owner(self, tmp_path, monkeypatch):
         a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
-        a._cross_session_users = {"42"}
+        a._cross_session_users = {"99"}
         a.send = AsyncMock()
         await a.ensure_status_panel("chat:100")
 
@@ -462,3 +463,63 @@ class TestStatusPanelCallbacksAndCommands:
 
         ev = await a._on_callback(_cb_update("panel:approval", user_id=99, chat_id=100, chat_type="chat", mid="mid-panel-1"))
         assert ev is None
+
+    def test_group_admin_check_fails_closed_and_ignores_cross_session_owners(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, extra={"group_allow_admin_from": []}, monkeypatch=monkeypatch)
+        a._cross_session_users = {"42"}
+        assert a._panel_admin_allowed("chat:100", "42") is False
+        assert a._panel_admin_allowed("chat:100", "99") is False
+        assert a._panel_admin_allowed("user:42", "42") is True
+
+        # Explicit group admin configuration works even without cross-session owners.
+        b = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        b._cross_session_users = set()
+        assert b._panel_admin_allowed("chat:100", "42") is True
+        assert b._panel_admin_allowed("chat:100", "99") is False
+
+    def test_group_admin_env_and_yaml_config(self, monkeypatch):
+        monkeypatch.setenv("MAX_GROUP_ADMIN_USERS", "42, 99")
+        monkeypatch.setenv("MAX_BOT_TOKEN", "t")
+        cfg = PlatformConfig(enabled=True, token="t", extra={"token": "t"})
+        a = adapter.MaxAdapter(cfg)
+        assert a.group_allow_admin_from == ["42", "99"]
+        seeded = adapter._env_enablement()
+        assert seeded["group_allow_admin_from"] == ["42", "99"]
+        monkeypatch.delenv("MAX_GROUP_ADMIN_USERS")
+        extra = adapter._apply_yaml_config({}, {"group_allow_admin_from": ["7", 8]})
+        assert extra == {"group_allow_admin_from": ["7", "8"]}
+
+    def test_group_snapshot_does_not_read_or_leak_member_session(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        home = tmp_path / "home"
+        (home / "sessions").mkdir(parents=True)
+        (home / "sessions" / "sessions.json").write_text(
+            json.dumps({
+                "max:group:secret": {
+                    "session_id": "other-user-session",
+                    "display_name": "Private task",
+                    "last_prompt_tokens": 1234,
+                    "total_tokens": 9999,
+                    "active_turn_token": "running",
+                    "origin": {
+                        "platform": "max",
+                        "chat_id": "chat:-100",
+                        "user_id": "99",
+                    },
+                }
+            }),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(a, "_panel_hermes_home", lambda: home)
+        a._read_session_db_row = MagicMock(return_value={
+            "title": "Private task", "total_tokens": 9999, "message_count": 12,
+        })
+        snap = adapter.MaxAdapter._collect_status_panel_snapshot(a, "chat:-100")
+        assert snap["session_id"] == ""
+        assert snap["title"] == ""
+        assert snap["status"] == "idle"
+        assert snap["context_used"] == 0
+        assert snap["total_tokens"] == 0
+        assert snap["message_count"] == 0
+        assert snap["yolo"] is False
+        a._read_session_db_row.assert_not_called()

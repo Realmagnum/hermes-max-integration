@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent
@@ -92,6 +93,31 @@ def truncate_filename(name: str, max_len: int = 200) -> str:
         stem_budget = max_len - len(suffix)
         return f"{p.stem[:stem_budget]}{suffix}"
     return clean[:max_len]
+
+
+def safe_url_for_log(url: object, *, max_path: int = 200) -> str:
+    """Return ``scheme://host[:port]/path`` with no userinfo, query or fragment.
+
+    This is the single logging sanitizer for outbound/inbound URLs. Malformed or
+    non-HTTP(S) values collapse to ``[invalid-url]`` so control characters or
+    credentials cannot reach a log message through a parse error.
+    """
+    try:
+        parsed = urlsplit(str(url or ""))
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname
+        port = parsed.port
+    except (TypeError, ValueError):
+        return "[invalid-url]"
+    if scheme not in {"http", "https"} or not hostname:
+        return "[invalid-url]"
+    host = hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    authority = f"{host}:{port}" if port else host
+    path = parsed.path or "/"
+    path = "".join(ch for ch in path if ch.isprintable())[:max_path] or "/"
+    return f"{scheme}://{authority}{path}"
 
 logger = logging.getLogger(__name__)
 

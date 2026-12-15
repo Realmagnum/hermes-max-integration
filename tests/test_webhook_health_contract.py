@@ -57,14 +57,19 @@ class TestWebhookHealthEndpointContract:
 
     @pytest.mark.asyncio
     async def test_health_query_param_telemetry(self):
-        """GET /health?backpressure=1 or ?metrics=1 returns extended telemetry."""
+        """Telemetry requires the webhook secret; plain /health stays strict."""
         port = _free_port()
         adapter = _make_adapter(port, queue_maxsize=50)
         try:
             assert await adapter._start_webhook() is True
             async with httpx.AsyncClient() as client:
+                unauthorized = await client.get(f"http://127.0.0.1:{port}/health?backpressure=1")
+                assert unauthorized.status_code == 403
                 for q in ("backpressure=1", "metrics=1"):
-                    resp = await client.get(f"http://127.0.0.1:{port}/health?{q}")
+                    resp = await client.get(
+                        f"http://127.0.0.1:{port}/health?{q}",
+                        headers={"X-Max-Bot-Api-Secret": "secret-123"},
+                    )
                     assert resp.status_code == 200
                     data = resp.json()
                     assert data["status"] == "ok"
@@ -75,13 +80,17 @@ class TestWebhookHealthEndpointContract:
 
     @pytest.mark.asyncio
     async def test_metrics_endpoint_contract(self):
-        """GET /metrics returns 200 with complete backpressure stats snapshot."""
+        """GET /metrics exposes telemetry only with the configured secret."""
         port = _free_port()
         adapter = _make_adapter(port, queue_maxsize=77)
         try:
             assert await adapter._start_webhook() is True
             async with httpx.AsyncClient() as client:
-                resp = await client.get(f"http://127.0.0.1:{port}/metrics")
+                assert (await client.get(f"http://127.0.0.1:{port}/metrics")).status_code == 403
+                resp = await client.get(
+                    f"http://127.0.0.1:{port}/metrics",
+                    headers={"X-Max-Bot-Api-Secret": "secret-123"},
+                )
                 assert resp.status_code == 200
                 data = resp.json()
                 assert data["status"] == "ok"
@@ -94,20 +103,23 @@ class TestWebhookHealthEndpointContract:
 
     @pytest.mark.asyncio
     async def test_ready_endpoint_contract(self):
-        """GET /ready returns readiness status and telemetry."""
+        """GET /ready returns readiness status; telemetry stays auth-gated."""
         port = _free_port()
         adapter = _make_adapter(port)
         try:
             assert await adapter._start_webhook() is True
-            # In manual/loopback mode, server listening implies ready
             async with httpx.AsyncClient() as client:
                 resp = await client.get(f"http://127.0.0.1:{port}/ready")
                 assert resp.status_code == 200
                 data = resp.json()
                 assert data["status"] == "ready"
-                assert "backpressure" in data
+                assert "backpressure" not in data
+                authed = await client.get(
+                    f"http://127.0.0.1:{port}/ready",
+                    headers={"X-Max-Bot-Api-Secret": "secret-123"},
+                )
+                assert "backpressure" in authed.json()
 
-                # When not ready, returns 503
                 adapter._webhook_ready = False
                 adapter._webhook_ready_reason = "registering"
                 resp_not_ready = await client.get(f"http://127.0.0.1:{port}/ready")
@@ -115,6 +127,6 @@ class TestWebhookHealthEndpointContract:
                 body = resp_not_ready.json()
                 assert body["status"] == "not_ready"
                 assert body["reason"] == "registering"
-                assert "backpressure" in body
+                assert "backpressure" not in body
         finally:
             await adapter.disconnect()

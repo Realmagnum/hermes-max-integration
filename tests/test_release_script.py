@@ -7,13 +7,25 @@ SCRIPT = (Path(__file__).resolve().parents[1] / "scripts" / "release.sh").read_t
 )
 
 
-def test_release_script_requires_a_successful_ci_run_for_exact_head() -> None:
+def test_release_script_requires_a_successful_github_ci_run_for_exact_head() -> None:
     assert 'CI_RUN_ID="$2"' in SCRIPT
-    assert 'GITEA_TOKEN:?Set GITEA_TOKEN' in SCRIPT
+    assert 'GITHUB_TOKEN:?Set GITHUB_TOKEN' in SCRIPT
     assert 'actions/runs/$CI_RUN_ID' in SCRIPT
     assert 'run_sha != expected_sha' in SCRIPT
-    assert 'required = ("test", "test-current-core", "security", "dependency-audit")' in SCRIPT
+    assert 'required = (' in SCRIPT
+    for job in ("test-minimum-core", "test", "test-current-core", "upload-portability", "security", "dependency-audit"):
+        assert f'"{job}"' in SCRIPT
     assert "if missing or failed:" in SCRIPT
+    assert "git fetch --quiet origin main --tags" in SCRIPT
+
+
+def test_release_script_keeps_token_out_of_argv_and_publishes_origin_first() -> None:
+    assert "--config -" in SCRIPT
+    assert '-H "$AUTH_HEADER"' not in SCRIPT
+    assert "GITEA_TOKEN" not in SCRIPT
+    assert 'git push origin "$VERSION"' in SCRIPT
+    assert SCRIPT.index('git push origin "$VERSION"') < SCRIPT.index('git push gitea "$VERSION"')
+    assert "if [[ \"$HAS_GITEA\" == \"1\" ]]; then" in SCRIPT
 
 
 def test_release_script_validates_committed_release_material_before_tagging() -> None:

@@ -182,15 +182,23 @@ class StatusPanelMixin(MaxBaseMixin):
             return {}
         if session_key and isinstance(raw.get(session_key), dict):
             return raw[session_key]
-        # Fallback: match by origin.chat_id and platform == max
-        for entry in raw.values():
-            if not isinstance(entry, dict):
-                continue
-            origin = entry.get("origin")
-            if not isinstance(origin, dict):
-                continue
-            if str(origin.get("platform") or "").lower() == "max" and str(origin.get("chat_id") or "") == scoped_chat:
-                return entry
+        # Fallback by chat is only safe for the exact owner DM. In groups a
+        # chat match can select another member's per-user session, leaking
+        # titles, IDs and token counts through the shared panel.
+        if scoped_chat.startswith("user:"):
+            owner = scoped_chat.split(":", 1)[1]
+            for entry in raw.values():
+                if not isinstance(entry, dict):
+                    continue
+                origin = entry.get("origin")
+                if not isinstance(origin, dict):
+                    continue
+                if (
+                    str(origin.get("platform") or "").lower() == "max"
+                    and str(origin.get("chat_id") or "") == scoped_chat
+                    and str(origin.get("user_id") or owner) == owner
+                ):
+                    return entry
         return {}
 
     def _read_session_db_row(self, session_id: str) -> dict[str, Any]:
@@ -224,22 +232,39 @@ class StatusPanelMixin(MaxBaseMixin):
             return ""
 
     def _collect_status_panel_snapshot(self, scoped_chat: str) -> dict[str, Any]:
-        """Collect session, model, reasoning, approval, and context facts for one chat."""
+        """Collect session, model, reasoning, approval, and context facts for one chat.
+
+        Group panels are shared by every participant, so they never read a
+        member's session entry or database row: only profile-level model and
+        approval settings are shown, without titles, session IDs or token
+        counters.
+        """
         cfg = self._read_gateway_config_dict()
-        session_key = self._resolve_session_key_for_panel(scoped_chat)
-        entry = self._read_session_entry_dict(scoped_chat, session_key)
+        is_group = not scoped_chat.startswith("user:")
+        if is_group:
+            session_key = ""
+            entry: dict[str, Any] = {}
+            db_row: dict[str, Any] = {}
+        else:
+            session_key = self._resolve_session_key_for_panel(scoped_chat)
+            entry = self._read_session_entry_dict(scoped_chat, session_key)
+            session_id = str(entry.get("session_id") or "")
+            db_row = self._read_session_db_row(session_id) if session_id else {}
 
-        session_id = str(entry.get("session_id") or "")
-        db_row = self._read_session_db_row(session_id) if session_id else {}
+        session_id = "" if is_group else str(entry.get("session_id") or "")
 
-        title = str(db_row.get("title") or entry.get("display_name") or "").strip()
-        is_running = bool(entry.get("active_turn_token"))
+        title = "" if is_group else str(db_row.get("title") or entry.get("display_name") or "").strip()
+        is_running = False if is_group else bool(entry.get("active_turn_token"))
 
         model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
-        override = entry.get("model_override") if isinstance(entry.get("model_override"), dict) else {}
+        override = (
+            entry.get("model_override")
+            if not is_group and isinstance(entry.get("model_override"), dict)
+            else {}
+        )
         model_name = str(
             override.get("model")
-            or db_row.get("model")
+            or ("" if is_group else db_row.get("model"))
             or model_cfg.get("default")
             or model_cfg.get("model")
             or ""
@@ -265,11 +290,11 @@ class StatusPanelMixin(MaxBaseMixin):
         approval_mode = str(approvals_cfg.get("mode") or "manual").strip().lower()
         if approval_mode not in {"manual", "smart", "off"}:
             approval_mode = "manual"
-        yolo = bool(entry.get("yolo", False))
+        yolo = False if is_group else bool(entry.get("yolo", False))
 
-        context_used = int(entry.get("last_prompt_tokens") or 0)
-        total_tokens = int(entry.get("total_tokens") or db_row.get("total_tokens") or 0)
-        message_count = int(db_row.get("message_count") or 0)
+        context_used = 0 if is_group else int(entry.get("last_prompt_tokens") or 0)
+        total_tokens = 0 if is_group else int(entry.get("total_tokens") or db_row.get("total_tokens") or 0)
+        message_count = 0 if is_group else int(db_row.get("message_count") or 0)
 
         config_ctx_len: int | None = None
         raw_ctx = model_cfg.get("context_length")
@@ -672,13 +697,15 @@ class StatusPanelMixin(MaxBaseMixin):
             self._panel_approval_pickers.pop(oldest, None)
 
     def _panel_admin_allowed(self, scoped_chat: str, user_id: str) -> bool:
-        """In group chats, restrict destructive/admin panel actions to allowed users if configured."""
+        """Restrict group admin actions to an explicit group admin list.
+
+        Empty configuration denies (fail closed); the cross-session owner list
+        is unrelated to group administration and must never be used here.
+        """
         if not scoped_chat.startswith("chat:"):
             return True
-        allowed = getattr(self, "_cross_session_users", None)
-        if not allowed:
-            return True
-        return str(user_id) in allowed
+        allowed = getattr(self, "_group_admin_users", None) or set()
+        return bool(str(user_id)) and str(user_id) in {str(v) for v in allowed}
 
     async def _handle_panel_approval_callback(
         self,
@@ -707,6 +734,9 @@ class StatusPanelMixin(MaxBaseMixin):
             or not message_id
             or str(record.get("message_id") or "") != str(message_id)
         ):
+            return None
+
+        if not self._panel_admin_allowed(scoped_chat, user_id):
             return None
 
         self._panel_approval_pickers.pop(interaction_id, None)

@@ -27,7 +27,10 @@ def readiness_settings(extra):
     return attempts, timeout
 
 
-async def send_ready_attachment(client, url, params, body, attempts, timeout, *, headers=None):
+async def send_ready_attachment(
+    client, url, params, body, attempts, timeout, *, headers=None,
+    on_transport_error=None,
+):
     """Retry only definite HTTP 400/not-ready within one POST-inclusive budget.
 
     The caller owns the immutable body/token and uploads exactly once. Transport
@@ -79,7 +82,12 @@ async def send_ready_attachment(client, url, params, body, attempts, timeout, *,
                     and attempt + 1 < attempts):
                 continue
             return SendResult(success=False, error="Upload-send failed (see logs)", retryable=False)
-        except Exception:  # noqa: BLE001 — ambiguous send must not be repeated
+        except Exception as exc:  # noqa: BLE001 — ambiguous send must not be repeated
+            if on_transport_error is not None:
+                try:
+                    on_transport_error(exc)
+                except Exception:  # noqa: BLE001, S110 — recovery hint must not mask the failed send
+                    pass
             media_event("readiness", "error", attempt=attempt + 1)
             return SendResult(success=False, error="Upload-send failed (see logs)", retryable=False)
     media_event("readiness", "budget_exhausted")

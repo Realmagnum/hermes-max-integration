@@ -34,7 +34,7 @@ import socket
 import tempfile
 import time
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -68,6 +68,7 @@ except ImportError:  # pragma: no cover — older Hermes core (<0.23)
         os.makedirs(os.path.dirname(audio_path), exist_ok=True)
         return audio_path
 
+from .mixins.base import safe_url_for_log as _shared_safe_url_for_log
 from .mixins.media_diagnostics import (
     batch_operation,
     media_begin,
@@ -173,6 +174,7 @@ else:  # pragma: no cover — older Hermes core
 from .credential_support import get_max_secret
 from .media_caption import media_caption, transform_max_media_output
 from .mixins.base import (
+    MaxApiResponseError,
     _http_body_snippet,
     _is_retryable_http_status,
     check_max_json_response,
@@ -274,7 +276,6 @@ POLL_ERROR_DELAY = 5.0
 POLL_BACKOFF_MAX = 60.0  # upper bound for a single backoff sleep
 POLL_BACKOFF_JITTER = 0.25  # ±25% random spread around the bounded delay
 POLL_RETRY_AFTER_MAX = 300.0  # upper bound for a server-provided Retry-After
-UPLOAD_DELAY = 2.0
 
 # ── Media download security and limits (SEC-02, SEC-03, SEC-07) ─────────
 DOWNLOAD_ALLOWED_HOST_SUFFIXES: tuple[str, ...] = (".max.ru", ".oneme.ru")
@@ -490,14 +491,8 @@ def _move_leading_whitespace(chunks: list[str], cap: int) -> None:
 
 
 def _safe_url_for_log(url: str) -> str:
-    """Strip credentials from URL for logging."""
-    from urllib.parse import urlparse
-    parsed = urlparse(url)
-    if parsed.password:
-        return url.replace(parsed.password, "***")
-    if parsed.username and parsed.username != parsed.hostname:
-        return url.replace(parsed.username, "***")
-    return url
+    """Strip credentials and query parameters from a URL for logging."""
+    return _shared_safe_url_for_log(url)
 
 
 def _find_audio_url_direct(obj: Any, depth: int = 0) -> str | None:
@@ -988,6 +983,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             or extra.get("group_allow_chats")
             or ""
         )
+        raw_group_admins = (
+            os.getenv("MAX_GROUP_ADMIN_USERS")
+            or extra.get("group_allow_admin_from")
+            or []
+        )
+        self._group_admin_users: set[str] = set(_coerce_str_list(raw_group_admins))
         if (
             self._group_policy == "allowlist"
             and not self._group_allow_from
@@ -1079,6 +1080,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         self._webhook_site: Any = None
         self._webhook_app: Any = None
         self._message_queue: asyncio.Queue[MessageEvent] = asyncio.Queue(maxsize=self._queue_maxsize)
+        self._event_completions: dict[int, Callable[[bool], None]] = {}
+        self._poll_ack_batches: list[dict[str, Any]] = []
         self._poll_task: asyncio.Task | None = None
         self._background_tasks: set[asyncio.Task] = set()
         self._handler_tasks: set[asyncio.Task] = set()
@@ -1218,13 +1221,6 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             "default_scope": "all" if self._sessions_default_all else "max",
         }
 
-    @staticmethod
-    def _callback_message_id(payload: dict[str, Any]) -> str:
-        message = payload.get("message") or {}
-        body = message.get("body") or {}
-        callback = payload.get("callback") or payload.get("message_callback") or {}
-        return str(body.get("mid") or message.get("mid") or callback.get("mid") or callback.get("message_id") or "")
-
     def _model_picker_owner(self, scoped_chat: str, metadata: dict | None, session_key: str = "") -> str:
         meta = metadata or {}
         explicit = meta.get("owner_user_id") or meta.get("user_id") or meta.get("recipient_user_id")
@@ -1271,8 +1267,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             {"name": "context", "description": "Использование контекстного окна"},
             {"name": "panel", "description": "Панель статуса сессии (on|off|refresh|repin)"},
         ]
+        client = None
         try:
-            resp = await self._http_client.patch(
+            client = await self._ensure_http_client()
+            resp = await client.patch(
                 f"{MAX_API_BASE}/me/commands",
                 json={"commands": commands},
                 timeout=httpx.Timeout(10.0),
@@ -1284,6 +1282,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 logger.warning("MAX: failed to set commands: %s", resp.status_code)
                 return False
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
+            self._note_transport_failure(e, client)
             logger.warning("MAX: error setting commands: %s", e)
             return False
 
@@ -1638,24 +1637,63 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if dropped == 1 or dropped % self._drop_log_interval == 0:
             logger.warning("MAX: ingress queue full (maxsize=%d, policy=%s)", self._queue_maxsize, policy)
 
-    def _enqueue_event(self, event: MessageEvent) -> bool:
+    def _finish_event_completion(self, event: MessageEvent, ok: bool) -> None:
+        callback = self._event_completions.pop(id(event), None)
+        if callback is not None:
+            callback(ok)
+
+    def _enqueue_event(
+        self,
+        event: MessageEvent,
+        *,
+        on_complete: Callable[[bool], None] | None = None,
+    ) -> bool:
         """Non-blocking enqueue governed by the explicit overload policy."""
         try:
             self._message_queue.put_nowait(event)
+            if on_complete is not None:
+                self._event_completions[id(event)] = on_complete
         except asyncio.QueueFull:
             if self._overload_policy == OVERLOAD_DROP_NEWEST:
                 self._note_overload(OVERLOAD_DROP_NEWEST)
+                if on_complete is not None:
+                    on_complete(True)  # explicitly dropped by overload policy
                 return False
             try:
-                self._message_queue.get_nowait()
+                dropped = self._message_queue.get_nowait()
                 self._message_queue.task_done()
+                self._finish_event_completion(dropped, True)
             except asyncio.QueueEmpty:
                 pass
             self._note_overload(OVERLOAD_DROP_OLDEST)
             self._message_queue.put_nowait(event)
+            if on_complete is not None:
+                self._event_completions[id(event)] = on_complete
         self._stats["enqueued"] += 1
         self._stats["queue_peak"] = max(self._stats["queue_peak"], self._message_queue.qsize())
         return True
+
+    def _complete_poll_event(self, batch: dict[str, Any], ok: bool) -> None:
+        if not ok:
+            batch["failed"] = True
+        batch["remaining"] = max(0, int(batch.get("remaining", 0)) - 1)
+        self._confirm_poll_batches()
+
+    def _confirm_poll_batches(self) -> None:
+        """Persist markers only for completed batches in contiguous order."""
+        while self._poll_ack_batches:
+            head = self._poll_ack_batches[0]
+            if head.get("failed"):
+                # Keep the failed batch as the persisted boundary; later
+                # completed batches cannot skip past it and are discarded to
+                # bound memory. A restart re-fetches from the older marker.
+                if len(self._poll_ack_batches) > 1:
+                    del self._poll_ack_batches[1:]
+                return
+            if int(head.get("remaining", 0)) > 0:
+                return
+            self._poll_ack_batches.pop(0)
+            self._save_poll_marker(int(head.get("marker") or 0))
 
     def _remember_mid(self, mid: str, now: float) -> None:
         if len(self._seen_msgs) >= self._SEEN_MSGS_MAX:
@@ -1708,8 +1746,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         # starting in long-polling mode so the user doesn't get stuck
         # with a "dead" subscription pointing at an old/stale URL.
         # ═══════════════════════════════════════════════════════════════
+        client = None
         try:
-            sub_resp = await self._http_client.get(
+            client = await self._ensure_http_client()
+            sub_resp = await client.get(
                 f"{MAX_API_BASE}/subscriptions",
                 timeout=httpx.Timeout(5.0),
             )
@@ -1720,11 +1760,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     for sub in subs:
                         url = sub.get("url", "")
                         if url:
+                            safe_url = _safe_url_for_log(url)
                             logger.info(
                                 "MAX: cleaning stale webhook subscription: %s",
-                                url,
+                                safe_url,
                             )
-                            del_resp = await self._http_client.request(
+                            del_resp = await client.request(
                                 "DELETE",
                                 f"{MAX_API_BASE}/subscriptions?url={url}",
                                 timeout=httpx.Timeout(5.0),
@@ -1732,16 +1773,18 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                             if del_resp.status_code == 200:
                                 logger.info(
                                     "MAX: stale webhook subscription deleted: %s",
-                                    url,
+                                    safe_url,
                                 )
                             else:
                                 logger.warning(
                                     "MAX: failed to delete stale subscription %s: HTTP %s",
-                                    url, del_resp.status_code,
+                                    safe_url, del_resp.status_code,
                                 )
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
+            self._note_transport_failure(e, client)
             logger.debug(
-                "MAX: webhook cleanup skipped (non-fatal): %s", e,
+                "MAX: webhook cleanup skipped (non-fatal): %s: %s",
+                type(e).__name__, e,
             )
 
         self._mark_connected()
@@ -1804,6 +1847,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         that can never receive anything.
         """
         last_marker = self._load_poll_marker()
+        self._poll_ack_batches.clear()
         errs = 0
         while not self._stop.is_set():
             try:
@@ -1813,14 +1857,34 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 resp = await self._http_client.get(url, timeout=httpx.Timeout(POLL_TIMEOUT + 10))
                 if resp.status_code == 200:
                     data = check_max_json_response(resp.json())
+                    marker = data.get("marker", 0)
+                    pending_batch = None
+                    if marker and marker != last_marker:
+                        pending_batch = {
+                            "marker": marker,
+                            "remaining": 0,
+                            "failed": False,
+                        }
                     for u in data.get("updates", []):
                         event = await self._build_event(u)
-                        if event is not None:
-                            self._enqueue_event(event)
-                    marker = data.get("marker", 0)
+                        if event is None:
+                            continue
+                        on_complete = None
+                        if pending_batch is not None:
+                            pending_batch["remaining"] += 1
+                            on_complete = (
+                                lambda ok, batch=pending_batch:
+                                self._complete_poll_event(batch, ok)
+                            )
+                        if not self._enqueue_event(event, on_complete=on_complete):
+                            # Dropped events are deliberately not retried; the
+                            # callback (if any) already counted them complete.
+                            pass
+                    if pending_batch is not None:
+                        self._poll_ack_batches.append(pending_batch)
+                        self._confirm_poll_batches()
                     if marker and marker != last_marker:
                         last_marker = marker
-                        self._save_poll_marker(last_marker)
                     errs = 0
                 elif resp.status_code == 401:
                     logger.error(
@@ -1878,9 +1942,22 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 self._handler_tasks.add(task)
                 self._stats["handlers_peak"] = max(self._stats["handlers_peak"], len(self._handler_tasks))
 
-                def _forget(completed: asyncio.Task) -> None:
+                def _forget(completed: asyncio.Task, queued=event) -> None:
                     self._background_tasks.discard(completed)
                     self._handler_tasks.discard(completed)
+                    if completed.cancelled():
+                        ok = False
+                    else:
+                        error = completed.exception()
+                        if error is not None:
+                            logger.error(
+                                "MAX: queued event handler failed: %s: %s",
+                                type(error).__name__, error,
+                            )
+                            ok = False
+                        else:
+                            ok = True
+                    self._finish_event_completion(queued, ok)
 
                 task.add_done_callback(_forget)
             except Exception:
@@ -2146,8 +2223,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     media_types.append(audio_mtype)
                     logger.info("MAX: audio cached (fallback) to %s", audio_path)
             if not media_urls and not text:
-                logger.warning("MAX: raw update payload: %s",
-                    _json.dumps(update, ensure_ascii=False, default=str)[:2048])
+                logger.warning(
+                    "MAX: incoming %s had no text or downloadable media",
+                    str(update.get("update_type") or "update")[:64],
+                )
 
         # Process basic attachments as text references (for non-recursive fallback)
         if not media_urls:
@@ -2420,12 +2499,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
     @staticmethod
     def _safe_url_for_log(url: str) -> str:
-        """Strip credentials from URL for logging."""
-        parsed = urlparse(url)
-        if not parsed.scheme or not parsed.netloc:
-            return "[invalid-url]"
-        path = parsed.path or "/"
-        return f"{parsed.scheme}://{parsed.netloc}{path}"
+        """Strip credentials and query parameters from a URL for logging."""
+        return _shared_safe_url_for_log(url)
 
     @staticmethod
     def _validate_download_url(
@@ -3153,14 +3228,18 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         copy_link = {"link": {"type": "REPLY", "mid": copy_reply_mid}} if copy_reply_mid else {}
 
         async def report_copy_failure() -> None:
+            client = None
             try:
-                notice = await self._http_client.post(
+                await self._acquire_rate_limit(chat_id)
+                client = await self._ensure_http_client()
+                notice = await client.post(
                     f"{MAX_API_BASE}/messages", params=copy_params,
                     json={"text": "Не удалось отправить текстовые данные. Попробуйте ещё раз.",
                           "notify": False, **copy_link},
                 )
                 notice.raise_for_status()
-            except Exception:  # noqa: BLE001 — best effort when transport is failing
+            except Exception as exc:  # noqa: BLE001 — best effort when transport is failing
+                self._note_transport_failure(exc, client)
                 logger.warning("MAX: could not notify user about card text copy failure")
 
         for copy_text in card_copies:
@@ -3168,6 +3247,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 # Avoid flooding the chat with hundreds of messages; keep the
                 # complete copy as a UTF-8 text file rather than truncating it.
                 copy_path = None
+                client = None
                 try:
                     with tempfile.NamedTemporaryFile(
                         mode="w", encoding="utf-8", suffix=".txt", prefix="max-list-",
@@ -3181,7 +3261,9 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     for attempt in range(3):
                         if attempt:
                             await asyncio.sleep(2 ** attempt)
-                        response = await self._http_client.post(
+                        await self._acquire_rate_limit(chat_id)
+                        client = await self._ensure_http_client()
+                        response = await client.post(
                             f"{MAX_API_BASE}/messages", params=copy_params,
                             json={"text": "Полный текст данных приложен файлом.", "notify": False,
                                   "attachments": [{"type": "file", "payload": {"token": file_token}}],
@@ -3197,6 +3279,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                         response.raise_for_status()
                         break
                 except Exception as exc:  # noqa: BLE001 — report copy failure
+                    self._note_transport_failure(exc, client)
                     logger.error("MAX: card text file send failed: %s", exc)
                     await report_copy_failure()
                     return SendResult(success=False, error="Card text file send failed (see logs)")
@@ -3208,13 +3291,17 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                             logger.warning("MAX: could not remove temporary card text file")
                 continue
             for copy_chunk in self._numbered_outbound_chunks(copy_text):
+                client = None
                 try:
-                    response = await self._http_client.post(
+                    await self._acquire_rate_limit(chat_id)
+                    client = await self._ensure_http_client()
+                    response = await client.post(
                         f"{MAX_API_BASE}/messages", params=copy_params,
                         json={"text": copy_chunk, "notify": False, **copy_link},
                     )
                     response.raise_for_status()
                 except Exception as exc:  # noqa: BLE001 — transport errors must be reported
+                    self._note_transport_failure(exc, client)
                     logger.error("MAX: card text copy send failed: %s", exc)
                     await report_copy_failure()
                     return SendResult(success=False, error="Card text copy send failed (see logs)")
@@ -3554,9 +3641,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         """Delete a message by ID."""
         if not self._http_client:
             return SendResult(success=False, error="Not connected")
-        await self._acquire_rate_limit(chat_id)
+        client = None
         try:
-            resp = await self._http_client.delete(
+            await self._acquire_rate_limit(chat_id)
+            client = await self._ensure_http_client()
+            resp = await client.delete(
                 f"{MAX_API_BASE}/messages",
                 params={"message_id": message_id},
             )
@@ -3565,7 +3654,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 check_max_json_response(resp.json())
             return SendResult(success=True, message_id=message_id)
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
-            self._note_transport_failure(e, self._http_client)
+            self._note_transport_failure(e, client)
             logger.error("MAX: delete_message failed: %s: %s", type(e).__name__, e)
             return SendResult(success=False, error="Delete failed (see logs)", retryable=True)
 
@@ -3600,9 +3689,11 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             body["notify"] = False
         if reply_to:
             body["link"] = {"type": "REPLY", "mid": reply_to}
+        client = None
         try:
             media_begin("send")
-            resp = await self._http_client.post(f"{MAX_API_BASE}/messages", params=params, json=body)
+            client = await self._ensure_http_client()
+            resp = await client.post(f"{MAX_API_BASE}/messages", params=params, json=body)
             media_event("send", "pending", status=getattr(resp, "status_code", None))
             resp.raise_for_status()
             d = check_max_json_response(resp.json())
@@ -3613,7 +3704,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 self._remember_dm(resp_cid, resp_uid)
             mid = str((d.get("message", {}).get("body", {}) or {}).get("mid", ""))
             return SendResult(success=True, message_id=mid, raw_response=d)
-        except Exception:  # noqa: BLE001 — adapter must not crash on transport/API errors
+        except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
+            self._note_transport_failure(exc, client)
             media_event("send", "error")
             return SendResult(success=False, error="Send image failed (see logs)", retryable=True)
 
@@ -3675,10 +3767,12 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             }
             if self._is_quiet_hours():
                 body["notify"] = False
+            client = None
             try:
                 for operation in diagnostics:
                     operation.begin("send")
-                resp = await self._http_client.post(f"{MAX_API_BASE}/messages", params=params, json=body)
+                client = await self._ensure_http_client()
+                resp = await client.post(f"{MAX_API_BASE}/messages", params=params, json=body)
                 for operation in diagnostics:
                     operation.emit("send", "pending", status=getattr(resp, "status_code", None))
                 resp.raise_for_status()
@@ -3691,9 +3785,16 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 mid = str((d.get("message", {}).get("body", {}) or {}).get("mid", ""))
                 outcome, diagnostic_mid = "success", mid
                 return SendResult(success=True, message_id=mid, raw_response=d)
-            except Exception:  # noqa: BLE001 — preserve the existing fallback, no new replay policy
+            except Exception as exc:  # noqa: BLE001 — only definite rejection may replay
                 for operation in diagnostics:
                     operation.emit("send", "error")
+                self._note_transport_failure(exc, client)
+                if not isinstance(exc, (httpx.HTTPStatusError, MaxApiResponseError)):
+                    return SendResult(
+                        success=False,
+                        error="Batch image send outcome unknown (see logs)",
+                        retryable=False,
+                    )
                 return await self._send_multiple_images_fallback(chat_id, images, reply_to=None, metadata=metadata, diagnostics=diagnostics)
         except asyncio.CancelledError:
             outcome = "cancelled"
@@ -3778,8 +3879,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if not self._http_client:
             return {"name": chat_id, "type": "dm", "chat_id": chat_id}
         target_id = self._resolve_chat_id(chat_id)
+        client = None
         try:
-            resp = await self._http_client.get(f"{MAX_API_BASE}/chats/{target_id}")
+            client = await self._ensure_http_client()
+            resp = await client.get(f"{MAX_API_BASE}/chats/{target_id}")
             if resp.status_code == 200:
                 d = resp.json()
                 return {
@@ -3788,6 +3891,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                     "chat_id": str(d.get("chat_id", target_id)),
                 }
         except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
+            self._note_transport_failure(exc, client)
             logger.debug("MAX: failed to fetch chat info for %s (%s): %s", chat_id, target_id, exc)
         return {"name": chat_id, "type": "dm", "chat_id": chat_id}
 
@@ -3908,6 +4012,47 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         self._active_chat_session[scoped_chat] = target_sid
         return self._session_resume_event(scoped_chat, user_id, target_sid, iid)
 
+    async def _answer_callback(
+        self,
+        raw_payload: dict[str, Any],
+        *,
+        chat_id: str = "",
+        text: str,
+    ) -> SendResult:
+        """Answer a button callback via POST /answers (update the card in place).
+
+        Missing callback_id or any transport/API failure returns a failed
+        SendResult without replay; callers decide whether to fall back to a
+        plain message.
+        """
+        callback = raw_payload.get("callback") or raw_payload.get("message_callback") or {}
+        callback_id = str(callback.get("callback_id") or "").strip() if isinstance(callback, dict) else ""
+        if not callback_id:
+            return SendResult(success=False, error="Missing callback_id", retryable=False)
+        body = {
+            "message": {
+                "text": text[:MAX_MESSAGE_LENGTH],
+                "format": "markdown",
+            }
+        }
+        client = None
+        try:
+            await self._acquire_rate_limit(chat_id or "callback")
+            client = await self._ensure_http_client()
+            resp = await client.post(
+                f"{MAX_API_BASE}/answers",
+                params={"callback_id": callback_id},
+                json=body,
+            )
+            resp.raise_for_status()
+            data = resp.json() if hasattr(resp, "json") else {}
+            check_max_json_response(data)
+            return SendResult(success=True, raw_response=data if isinstance(data, dict) else {})
+        except Exception as exc:  # noqa: BLE001 — callers keep the fallback ack path
+            self._note_transport_failure(exc, client)
+            logger.warning("MAX: callback answer failed: %s", type(exc).__name__)
+            return SendResult(success=False, error="Callback answer failed (see logs)", retryable=False)
+
     async def _handle_exec_callback(
         self, data: str, user_id: str, raw_payload: dict[str, Any],
         chat_id: str = "", message_id: str = "",
@@ -3950,9 +4095,9 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         # Send acknowledgment directly via MAX API (not as MessageEvent)
         # — avoids injecting the acknowledgment into the AI's context as a
-        # new user message in the next turn.  Telegram does the same by
-        # editing the original message (query.edit_message_text) and
-        # returning without creating a MessageEvent.
+        # new user message in the next turn. Prefer the native callback
+        # answer endpoint (updates the original approval card); fall back to
+        # a plain message when callback_id is absent or the answer fails.
         labels = {
             "once": "✅ Approved (once)",
             "session": "🔄 Approved (session)",
@@ -3963,7 +4108,9 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         # A valid callback is bound to the original scoped chat.  Acknowledge
         # it there, rather than moving a group approval into the owner's DM.
         target_chat = str(record.get("chat_id") or chat_id or f"user:{user_id}")
-        await self.send(target_chat, label)
+        answered = await self._answer_callback(raw_payload, chat_id=target_chat, text=label)
+        if not answered.success:
+            await self.send(target_chat, label)
         return None
 
     async def _handle_slash_confirm_callback(
@@ -4066,6 +4213,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
     @property
     def group_allow_chats(self) -> list[str]:
         return self._group_allow_chats
+
+    @property
+    def group_allow_admin_from(self) -> list[str]:
+        return sorted(self._group_admin_users)
 
     def _group_message_allowed(self, user_id: str, chat_id: str) -> bool:
         """Decide whether a group-chat message may reach the Hermes core."""
@@ -4175,6 +4326,10 @@ def _env_enablement() -> dict | None:
     if group_chats:
         extra["group_allow_chats"] = [part.strip() for part in group_chats.split(",") if part.strip()]
 
+    group_admins = os.getenv("MAX_GROUP_ADMIN_USERS", "").strip()
+    if group_admins:
+        extra["group_allow_admin_from"] = [part.strip() for part in group_admins.split(",") if part.strip()]
+
     download_hosts = os.getenv("MAX_DOWNLOAD_ALLOWED_HOSTS", "").strip()
     if download_hosts:
         extra["download_allowed_hosts"] = [part.strip() for part in download_hosts.split(",") if part.strip()]
@@ -4202,6 +4357,7 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "group_policy": "MAX_GROUP_POLICY",
         "group_allow_from": "MAX_GROUP_ALLOWED_USERS",
         "group_allow_chats": "MAX_GROUP_ALLOWED_CHATS",
+        "group_allow_admin_from": "MAX_GROUP_ADMIN_USERS",
         "download_allowed_hosts": "MAX_DOWNLOAD_ALLOWED_HOSTS",
         "cross_session": "MAX_CROSS_SESSION",
         "cross_session_users": "MAX_CROSS_SESSION_USERS",
@@ -4219,30 +4375,24 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "status_panel_auto_create": "MAX_STATUS_PANEL_AUTO_CREATE",
     }
 
-    for key, env_name in mapping.items():
+    list_keys = {
+        "allowed_users", "group_allow_from", "group_allow_chats",
+        "group_allow_admin_from", "download_allowed_hosts",
+    }
+    for key in mapping:
         if key not in platform_cfg:
             continue
         value = platform_cfg.get(key)
         if value is None:
             continue
-        if key in ("allowed_users", "group_allow_from", "group_allow_chats", "download_allowed_hosts") and isinstance(value, list):
+        if key in list_keys and isinstance(value, list):
             extra[key] = [str(v) for v in value]
-            env_value = ",".join(str(v) for v in value)
         elif key == "home_channel" and isinstance(value, dict):
-            chat_id = str(value.get("chat_id") or "").strip()
-            if not chat_id:
+            if not str(value.get("chat_id") or "").strip():
                 continue
-            env_value = chat_id
             extra[key] = value
         else:
-            env_value = str(value)
             extra[key] = value
-        # SECURITY: Do NOT mutate global os.environ from plugin code.
-        # The caller (gateway) is responsible for environment setup.
-        if env_value and not os.getenv(env_name):
-            # Only set if not already present; this is a fallback bridge
-            # for legacy paths, kept for backward compatibility.
-            pass  # os.environ mutation removed — caller handles env setup
 
     return extra or None
 

@@ -27,6 +27,25 @@ async def test_rlim_001_per_chat_pacing_and_independent_chats():
 
 
 @pytest.mark.asyncio
+async def test_concurrent_reservations_are_serialized():
+    import asyncio
+
+    now = [100.0]
+
+    async def no_sleep(d: float) -> None:
+        return None
+
+    limiter = OutboundRateLimiter(per_chat_rate=2.0, global_rate=30.0, clock=lambda: now[0], sleeper=no_sleep)
+    assert await limiter.acquire("user:1") == 0.0
+    assert await limiter.acquire("user:1") == 0.0
+    waits = await asyncio.gather(
+        limiter.acquire("user:1"),
+        limiter.acquire("user:1"),
+    )
+    assert waits == [pytest.approx(0.5, abs=1e-6), pytest.approx(1.0, abs=1e-6)]
+
+
+@pytest.mark.asyncio
 async def test_rlim_002_critical_priority_bypasses_per_chat_bucket():
     now = [100.0]
 

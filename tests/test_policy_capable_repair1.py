@@ -25,7 +25,6 @@ async def test_policy_capable_core_routes_standalone_media(max_api, monkeypatch,
     adapter.register(PluginContext(PluginManifest(name='max-platform', source='user', kind='platform'), PluginManager()))
     monkeypatch.setattr(standalone, '_standalone_get_token', lambda _: 'fixture')
     monkeypatch.setattr(standalone.httpx, 'AsyncClient', lambda **kw: max_api.client())
-    monkeypatch.setattr(standalone, 'UPLOAD_DELAY', 0)
     # Real aiohttp boundary is covered by the companion controlled HTTP tests;
     # only CDN response I/O is replaced here, leaving Core routing unmodified.
     max_api.route('POST', '/uploads', json_body={'url': 'https://upload.max.ru/upload', 'token': 'fixture-token'})

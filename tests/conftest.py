@@ -80,6 +80,16 @@ except ImportError:
     pass
 
 
+@pytest.fixture(autouse=True)
+def _reset_standalone_rate_limiters():
+    """Keep module-cached standalone pacing isolated between tests."""
+    from max.mixins import standalone
+
+    standalone.reset_standalone_rate_limiters()
+    yield
+    standalone.reset_standalone_rate_limiters()
+
+
 @pytest.fixture
 def max_config():
     """Create a PlatformConfig for testing."""

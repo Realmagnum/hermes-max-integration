@@ -58,7 +58,6 @@ async def test_upload_streams_without_read_bytes(mode, cdn_status, tmp_path, mon
     max_api.route("POST", "/uploads", json_body={"url": "https://upload.max.ru/upload"})
     monkeypatch.setattr(standalone, "_standalone_get_token", lambda _: "fixture")
     monkeypatch.setattr(standalone.httpx, "AsyncClient", lambda **kw: max_api.client())
-    monkeypatch.setattr(standalone, "UPLOAD_DELAY", 0)
     try:
         rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         tracemalloc.start()

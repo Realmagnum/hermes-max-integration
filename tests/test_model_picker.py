@@ -638,14 +638,6 @@ class TestModelPickerIsolation:
 
     # ── payload plumbing ─────────────────────────────────────────────────
 
-    def test_callback_message_id_extraction(self):
-        extract = adapter.MaxAdapter._callback_message_id
-        assert extract({"message": {"body": {"mid": "m1"}}}) == "m1"
-        assert extract({"message": {"mid": "m2"}}) == "m2"
-        assert extract({"callback": {"mid": "m3"}}) == "m3"
-        assert extract({"callback": {"message_id": "m4"}}) == "m4"
-        assert extract({}) == ""
-
     def test_owner_derivation(self):
         a = self._make_adapter()
         assert a._model_picker_owner("user:42", None) == "42"

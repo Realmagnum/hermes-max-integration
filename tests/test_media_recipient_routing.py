@@ -61,12 +61,11 @@ async def test_adapter_media_recipient(make_adapter, max_api, tmp_path, target, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target,expected", TARGETS)
-@pytest.mark.parametrize("sender", ["_send_max_message", "_standalone_send"])
-async def test_standalone_text_recipient(max_api, monkeypatch, target, expected, sender):
+async def test_standalone_text_recipient(max_api, monkeypatch, target, expected):
     monkeypatch.setattr(standalone, "_standalone_get_token", lambda _: "dummy-token")
     monkeypatch.setattr(standalone.httpx, "AsyncClient", lambda **_: max_api.client())
-    result = await getattr(standalone, sender)(PlatformConfig(enabled=True), target, "Caption")
-    assert result.success if sender == "_send_max_message" else result["success"]
+    result = await standalone._standalone_send(PlatformConfig(enabled=True), target, "Caption")
+    assert result["success"]
     request, = max_api.calls("POST", "/messages")
     assert max_api.params(request) == expected
 
