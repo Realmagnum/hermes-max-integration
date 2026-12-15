@@ -243,12 +243,18 @@ async def test_source_before_normalize_deleted_artifact_and_no_early_info(make_a
     caplog.set_level(logging.DEBUG)
     path = tmp_path / "private-original.wav"
     path.write_bytes(b"RIFFxxxxWAVEprivate speech")
+    sibling = path.with_suffix(".ogg")
+    sibling.write_bytes(b"KEEP EXISTING SIBLING")
     source = source_id(path)
     loop_thread = threading.get_ident()
+    artifacts = []
     def transcode(src, dst):
         assert diagnostics._current.get().source_id == source
         assert not records(caplog) and threading.get_ident() != loop_thread
-        Path(dst).write_bytes(b"OggSartifact")
+        artifact = Path(dst)
+        assert artifact.parent != path.parent
+        artifact.write_bytes(b"OggSartifact")
+        artifacts.append((artifact, fingerprint(artifact)))
         return True
     monkeypatch.setattr(media_upload, "_transcode_to_opus_ogg", transcode)
     max_api.route("POST", "/uploads", json_body={"url": "https://upload.max.ru/private?token=URL_SECRET", "token": "CDN_SECRET"})
@@ -261,12 +267,11 @@ async def test_source_before_normalize_deleted_artifact_and_no_early_info(make_a
     finally:
         await a._http_client.aclose()
     assert result.success
-    artifact = path.with_suffix(".ogg")
-    artifact_id = fingerprint(artifact)
-    artifact.unlink()
+    artifact, artifact_id = artifacts[0]
     rows = records(caplog)
     assert len(rows) == 1 and rows[0]["source_id"] == source_id(path)
     assert rows[0]["file_fingerprint"] == artifact_id and path.exists() and not artifact.exists()
+    assert sibling.read_bytes() == b"KEEP EXISTING SIBLING"
     assert rows[0]["attempts"]["normalize"] == 1
     assert str(path) not in caplog.text and path.name not in caplog.text
 

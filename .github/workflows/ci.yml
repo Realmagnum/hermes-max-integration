@@ -155,7 +155,7 @@ jobs:
       - name: Install plugin dependencies, extras and audit tooling
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[test,stt,tables]" "pip-audit>=2.9,<3"
+          python -m pip install -e ".[test,tables]" "pip-audit>=2.9,<3"
           python -m pip check
       - name: Audit plugin and extra dependencies
         run: |

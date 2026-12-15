@@ -35,6 +35,10 @@ HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 CONFIG_FILE="$HERMES_HOME/config.yaml"
 GATEWAY_LOG="$HERMES_HOME/logs/gateway.log"
 MAX_API="${MAX_API_BASE_URL:-https://platform-api2.max.ru}"
+WEBHOOK_PORT="${MAX_WEBHOOK_PORT:-8646}"
+case "$WEBHOOK_PORT" in
+    ''|*[!0-9]*) WEBHOOK_PORT=8646 ;;
+esac
 
 # The caller supplies MAX variables for the active profile. Never load a
 # credential file or put the token into a child process's command arguments.
@@ -93,9 +97,10 @@ fi
 
 # ── 3. Mode-specific: webhook port / polling activity ────────────────
 if [ "$MODE" = "webhook" ]; then
-    desc="Webhook port :8646 listening"
-    if ss -tlnp 2>/dev/null | grep -q "8646"; then
-        pid=$(ss -tlnp 2>/dev/null | grep "8646" | sed 's/.*pid=//;s/,.*//')
+    desc="Webhook port :${WEBHOOK_PORT} listening"
+    port_line=$(ss -tlnp 2>/dev/null | grep -E "[:.]${WEBHOOK_PORT}[[:space:]]" | head -1 || true)
+    if [ -n "$port_line" ]; then
+        pid=$(printf '%s\n' "$port_line" | sed 's/.*pid=//;s/,.*//')
         echo -e "       PID: $pid"
         check 3 "$desc" "pass"
     else
@@ -129,8 +134,8 @@ if [ "$MODE" = "webhook" ]; then
     # while MAX is not delivering anything (/ready 503 = registration failed
     # or the subscription is gone). Only both together mean a working bot.
     desc="Webhook liveness (/health) + readiness (/ready)"
-    health=$(curl -s --max-time 5 http://localhost:8646/health 2>/dev/null | tr -d '[:space:]' || true)
-    ready_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:8646/ready 2>/dev/null || true)
+    health=$(curl -s --max-time 5 "http://localhost:${WEBHOOK_PORT}/health" 2>/dev/null | tr -d '[:space:]' || true)
+    ready_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://localhost:${WEBHOOK_PORT}/ready" 2>/dev/null || true)
     ready_code="${ready_code:-000}"
     if [ "$health" = '{"status":"ok"}' ] && [ "$ready_code" = "200" ]; then
         check 4 "$desc" "pass"
@@ -164,13 +169,13 @@ if [ -n "${MAX_BOT_TOKEN:-}" ]; then
     subs=$(max_request "$MAX_API/subscriptions" 2>/dev/null || echo "")
     if [ "$MODE" = "webhook" ]; then
         webhook_path="${MAX_WEBHOOK_URL:-unknown}"
-        if python3 -c "import sys,json; d=json.loads(sys.argv[1]); sys.exit(0 if len(d.get('subscriptions',[])) > 0 else 1)" "$subs" 2>/dev/null; then
+        if python3 -c "import sys,json; d=json.loads(sys.argv[1]); assert isinstance(d.get('subscriptions'), list); sys.exit(0 if len(d.get('subscriptions',[])) > 0 else 1)" "$subs" 2>/dev/null; then
             has_target=$(python3 -c "
 import sys,json
 d=json.loads(sys.argv[1])
-target=sys.argv[2]
+target=sys.argv[2].rstrip('/')
 for s in d.get('subscriptions',[]):
-    if target in s.get('url',''):
+    if str(s.get('url','')).rstrip('/') == target:
         print('found')
 " "$subs" "$webhook_path" 2>/dev/null)
             if [ -n "$has_target" ]; then
@@ -231,18 +236,22 @@ if [ "${1:-}" = "--send" ]; then
     target_id="${MAX_HOME_CHANNEL:-${allowed_users%%,*}}"
     [ -z "$target_id" ] && target_id="${MAX_HOME_CHANNEL_THREAD_ID:-}"
     if [ -n "${MAX_BOT_TOKEN:-}" ] && [ -n "$target_id" ]; then
-        # Extract numeric ID after colon if present (chat:286610019 → 286610019)
-        target_num=$(echo "$target_id" | grep -oE '[0-9]+$' | head -1)
-        param="user_id"
-        # Use chat_id if target looks like a group chat
-        if echo "$target_id" | grep -q "^chat:"; then
-            param="chat_id"
-        fi
-        result=$(max_request -X POST \
-            "$MAX_API/messages?${param}=${target_num:-$target_id}" \
-            -H "Content-Type: application/json" \
-            -d '{"text":"✅ Diagnostics: bot OK","format":"markdown"}' 2>/dev/null || echo "{}")
-        mid=$(python3 -c "
+        # Preserve the sign of group IDs (chat:-286610019 → -286610019).
+        target_num=$(printf '%s\n' "$target_id" | grep -oE -- '-?[0-9]+$' | head -1 || true)
+        if [ -z "$target_num" ]; then
+            echo -e "       Target is not a numeric MAX user/chat ID; refusing to send"
+            check 7 "$desc (non-numeric target)" "skip"
+        else
+            param="user_id"
+            # Use chat_id if target looks like a group chat
+            if printf '%s\n' "$target_id" | grep -q "^chat:"; then
+                param="chat_id"
+            fi
+            result=$(max_request -X POST \
+                "$MAX_API/messages?${param}=${target_num}" \
+                -H "Content-Type: application/json" \
+                -d '{"text":"✅ Diagnostics: bot OK","format":"markdown"}' 2>/dev/null || echo "{}")
+            mid=$(python3 -c "
 import sys,json
 try:
     d=json.loads(sys.argv[1])
@@ -250,33 +259,19 @@ try:
     print(m.get('body',{}).get('mid','') or d.get('message_id',''))
 except: print('')
 " "$result" 2>/dev/null)
-        if [ -n "$mid" ]; then
-            echo -e "       mid: $mid"
-            check 7 "$desc" "pass"
-        else
-            echo -e "       Message send failed (response body withheld)"
-            check 7 "$desc" "fail"
+            if [ -n "$mid" ]; then
+                echo -e "       mid: $mid"
+                check 7 "$desc" "pass"
+            else
+                echo -e "       Message send failed (response body withheld)"
+                check 7 "$desc" "fail"
+            fi
         fi
     else
         check 7 "$desc (no target user/chat configured)" "skip"
     fi
 else
     check 7 "$desc (use --send to test)" "skip"
-fi
-
-# ── 8. Reasoning configured ───────────────────────────────────────────
-desc="Reasoning: fresh_final_after_seconds"
-if [ -f "$CONFIG_FILE" ]; then
-    ffas=$(grep -A3 'max:' "$CONFIG_FILE" 2>/dev/null | grep fresh_final_after_seconds || true)
-    if echo "$ffas" | grep -q "10"; then
-        echo -e "       Config: $ffas"
-        check 8 "$desc" "pass"
-    else
-        echo -e "       Not set (optional — reasoning appears in-stream without it)"
-        check 8 "$desc" "skip"
-    fi
-else
-    check 8 "$desc (config.yaml not found)" "skip"
 fi
 
 # ── Summary ────────────────────────────────────────────────────────────

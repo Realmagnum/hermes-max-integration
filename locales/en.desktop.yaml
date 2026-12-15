@@ -72,6 +72,10 @@ messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.label: "Allowed group chat IDs"
 messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.help: "Numeric chat IDs, comma-separated, without chat: prefix. All configured lists must match."
 messaging.fieldCopy.MAX_GROUP_ALLOWED_CHATS.placeholder: "777,888"
 
+messaging.fieldCopy.MAX_GROUP_ADMIN_USERS.label: "Group admin user IDs"
+messaging.fieldCopy.MAX_GROUP_ADMIN_USERS.help: "Comma-separated user IDs allowed to manage group approvals/YOLO/mute/status panel. Empty denies group admin actions."
+messaging.fieldCopy.MAX_GROUP_ADMIN_USERS.placeholder: "123,456"
+
 messaging.fieldCopy.MAX_WEBHOOK_URL.label: "Public webhook URL"
 messaging.fieldCopy.MAX_WEBHOOK_URL.help: "Public HTTPS endpoint. Empty selects long polling; host/port/path alone do not enable webhooks."
 messaging.fieldCopy.MAX_WEBHOOK_URL.placeholder: "https://bot.example.com/max/webhook"

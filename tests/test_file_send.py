@@ -80,8 +80,7 @@ class TestUploadSendRetry:
 
         a._http_client.post = _post
 
-        with patch.object(adapter, "UPLOAD_DELAY", 0.01):
-            result = await a._upload_send("user:42", "/tmp/test.pdf", "file", "Here:", None)
+        result = await a._upload_send("user:42", "/tmp/test.pdf", "file", "Here:", None)
         assert result.success is True
         assert result.message_id == "mid-2"
         assert call_count == 2
@@ -100,8 +99,7 @@ class TestUploadSendRetry:
 
         a._http_client.post = _post
 
-        with patch.object(adapter, "UPLOAD_DELAY", 0.01):
-            result = await a._upload_send("user:42", "/tmp/test.pdf", "file", "Here:", None)
+        result = await a._upload_send("user:42", "/tmp/test.pdf", "file", "Here:", None)
         assert result.success is False
         assert "failed" in (result.error or "").lower()
 

@@ -79,14 +79,18 @@ class TestSniff:
 
 class TestNormalize:
     @pytest.mark.parametrize("fmt", ["wav", "flac", "m4a"])
-    def test_non_accepted_containers_become_ogg(self, fixtures, fmt):
+    def test_non_accepted_containers_become_ogg(self, fixtures, fmt, tmp_path):
         src = _copy(fixtures[fmt], f"_{fmt}")
+        sibling = src.with_suffix(".ogg")
+        sibling.write_bytes(b"KEEP EXISTING SIBLING")
         before = src.read_bytes()
-        out = normalize_audio_for_max(str(src))
+        out = normalize_audio_for_max(str(src), output_dir=str(tmp_path))
         assert out.endswith(".ogg"), out
         assert out != str(src)
-        # source untouched, normalized sibling has honest extension
+        assert Path(out).parent == tmp_path
+        # source untouched, normalized artifact has honest extension, sibling untouched
         assert src.read_bytes() == before
+        assert sibling.read_bytes() == b"KEEP EXISTING SIBLING"
         assert Path(out).exists()
         assert _sniff_audio_container(out) == "ogg"
         # still valid audio with a real duration
@@ -97,27 +101,44 @@ class TestNormalize:
         assert "Duration:" in probe.stderr
 
     @pytest.mark.parametrize("fmt", ["ogg", "mp3"])
-    def test_accepted_containers_pass_through_unchanged(self, fixtures, fmt):
+    def test_accepted_containers_pass_through_unchanged(self, fixtures, fmt, tmp_path):
         src = _copy(fixtures[fmt], f"_{fmt}")
         before = src.read_bytes()
-        out = normalize_audio_for_max(str(src))
+        out = normalize_audio_for_max(str(src), output_dir=str(tmp_path))
         assert out == str(src)  # same path
         assert src.read_bytes() == before  # byte-for-byte idempotent
         assert _sniff_audio_container(out) == fmt
 
-    def test_normalize_is_idempotent_on_result(self, fixtures):
+    def test_normalize_is_idempotent_on_result(self, fixtures, tmp_path):
         """Normalizing an already-normalized wav is a no-op (same bytes)."""
         src = _copy(fixtures["wav"], "_wav")
-        out1 = normalize_audio_for_max(str(src))
+        out1 = normalize_audio_for_max(str(src), output_dir=str(tmp_path))
         assert _sniff_audio_container(out1) == "ogg"
         once = Path(out1).read_bytes()
-        out2 = normalize_audio_for_max(out1)
+        out2 = normalize_audio_for_max(out1, output_dir=str(tmp_path))
         assert out2 == out1  # same path, no re-transcode churn
         assert Path(out2).read_bytes() == once
 
-    def test_all_fixtures_after_normalization_accepted(self, fixtures):
+    def test_all_fixtures_after_normalization_accepted(self, fixtures, tmp_path):
         """Every input format ends up in the passthrough allowlist."""
         for fmt, path in fixtures.items():
             src = _copy(path, f"_{fmt}")
-            out = normalize_audio_for_max(str(src))
+            out_dir = tmp_path / fmt
+            out_dir.mkdir()
+            out = normalize_audio_for_max(str(src), output_dir=str(out_dir))
             assert _sniff_audio_container(out) in _AUDIO_PASSTHROUGH_CONTAINERS, fmt
+
+    def test_failed_transcode_removes_partial_output(self, fixtures, tmp_path, monkeypatch):
+        from max.mixins import media_upload
+
+        src = _copy(fixtures["wav"], "_failed")
+        partial = tmp_path / "normalized.ogg"
+
+        def partial_then_fail(src_path, dst_path):
+            Path(dst_path).write_bytes(b"partial")
+            return False
+
+        monkeypatch.setattr(media_upload, "_transcode_to_opus_ogg", partial_then_fail)
+        out = normalize_audio_for_max(str(src), output_dir=str(tmp_path))
+        assert out == str(src)
+        assert not partial.exists()

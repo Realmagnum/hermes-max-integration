@@ -9,7 +9,12 @@ from typing import Any
 
 import httpx
 
-from .base import MaxBaseMixin, _http_body_snippet, _is_retryable_http_status
+from .base import (
+    MaxBaseMixin,
+    _http_body_snippet,
+    _is_retryable_http_status,
+    safe_url_for_log,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,15 +60,32 @@ class WebhookMixin(MaxBaseMixin):
 
         app = web.Application()
 
+        def _telemetry_authorized(req: web.Request) -> bool:
+            if secret:
+                return _verify_raw_secret(
+                    b"", secret, req.headers.get(WEBHOOK_SECRET_HEADER)
+                )
+            # Secretless mode is only ever legitimate for local development on
+            # loopback; never expose counters on a non-loopback bind.
+            return _is_loopback_host(getattr(self, "_webhook_host", "")) and (
+                req.remote in LOOPBACK_HOSTS or req.remote in {"127.0.0.1", "::1"}
+            )
+
         async def metrics_handler(req: web.Request) -> web.Response:
-            """Expose backpressure and ingress telemetry."""
+            """Expose backpressure and ingress telemetry only to authorized callers."""
+            if not _telemetry_authorized(req):
+                logger.warning("MAX: unauthorized telemetry access attempt")
+                return web.Response(status=403, text="forbidden")
             return web.json_response({"status": "ok", "backpressure": self.backpressure_stats()})
 
         async def health_handler(req: web.Request) -> web.Response:
             """Liveness probe. Strict base contract returns {"status": "ok"}.
-            Extended backpressure telemetry is available via query (?backpressure=1 or ?metrics=1) or /metrics.
+            Extended telemetry requires the webhook secret when configured.
             """
             if req.query.get("backpressure") == "1" or req.query.get("metrics") == "1":
+                if not _telemetry_authorized(req):
+                    logger.warning("MAX: unauthorized telemetry access attempt")
+                    return web.Response(status=403, text="forbidden")
                 return web.json_response({"status": "ok", "backpressure": self.backpressure_stats()})
             return web.json_response({"status": "ok"})
 
@@ -72,14 +94,18 @@ class WebhookMixin(MaxBaseMixin):
 
             Answers 503 while the subscription is unregistered/rejected, so a
             probe can never read "healthy" from a bot that receives nothing.
-            Includes backpressure telemetry.
             """
-            if self._webhook_ready:
-                return web.json_response({"status": "ready", "backpressure": self.backpressure_stats()})
-            return web.json_response(
-                {"status": "not_ready", "reason": self._webhook_ready_reason or "registering", "backpressure": self.backpressure_stats()},
-                status=503,
-            )
+            payload = {"status": "ready"}
+            status = 200
+            if not self._webhook_ready:
+                payload = {
+                    "status": "not_ready",
+                    "reason": self._webhook_ready_reason or "registering",
+                }
+                status = 503
+            if _telemetry_authorized(req):
+                payload["backpressure"] = self.backpressure_stats()
+            return web.json_response(payload, status=status)
 
         # Rate limiter for webhook (per-IP, in-memory, cleaned every 5 min)
         _webhook_hits: dict[str, list] = {}
@@ -88,24 +114,10 @@ class WebhookMixin(MaxBaseMixin):
 
         async def webhook_handler(req: web.Request) -> web.Response:
             nonlocal _webhook_hits
-            # Simple per-IP rate limiting
-            now = time.monotonic()
-            peer = req.remote or "unknown"
-            hits = _webhook_hits.get(peer, [])
-            hits[:] = [t for t in hits if now - t < _WEBHOOK_WINDOW]
-            if len(hits) >= _WEBHOOK_LIMIT:
-                logger.warning("MAX: webhook rate limit exceeded for %s", peer)
-                return web.Response(status=429)
-            hits.append(now)
-            _webhook_hits[peer] = hits
-            # Periodic cleanup
-            if len(_webhook_hits) > 1000:
-                _webhook_hits = {k: v for k, v in _webhook_hits.items()
-                                 if any(now - t < _WEBHOOK_WINDOW for t in v)}
-
-            # ── Authenticate BEFORE reading or parsing the body ──────────
-            # The header is checked first so an unauthenticated caller never
-            # makes the server buffer or parse attacker-controlled JSON.
+            # ── Authenticate BEFORE rate accounting or body reading ──────
+            # Invalid-secret floods must neither consume the rate-limit slot
+            # of the legitimate MAX sender behind a reverse proxy nor make
+            # the server buffer or parse attacker-controlled JSON.
             if secret:
                 if not _verify_raw_secret(
                     b"", secret, req.headers.get(WEBHOOK_SECRET_HEADER)
@@ -119,6 +131,20 @@ class WebhookMixin(MaxBaseMixin):
                 return web.Response(
                     status=503, text="webhook is not configured with a secret"
                 )
+
+            # Simple per-IP rate limiting for authenticated delivery attempts
+            now = time.monotonic()
+            peer = req.remote or "unknown"
+            hits = _webhook_hits.get(peer, [])
+            hits[:] = [t for t in hits if now - t < _WEBHOOK_WINDOW]
+            if len(hits) >= _WEBHOOK_LIMIT:
+                logger.warning("MAX: webhook rate limit exceeded for %s", peer)
+                return web.Response(status=429)
+            hits.append(now)
+            _webhook_hits[peer] = hits
+            if len(_webhook_hits) > 1000:
+                _webhook_hits = {k: v for k, v in _webhook_hits.items()
+                                 if any(now - t < _WEBHOOK_WINDOW for t in v)}
 
             # ── Body: bounded read, parsed only after authentication ─────
             length = req.content_length
@@ -194,12 +220,12 @@ class WebhookMixin(MaxBaseMixin):
                     "MAX_WEBHOOK_INSECURE_DEV=true with MAX_WEBHOOK_HOST=127.0.0.1.",
                     retryable=False,
                 )
-                logger.error("MAX: refusing to start webhook without a secret (%s)", self._webhook_url or f"{self._webhook_host}:{self._webhook_port}{path}")
+                logger.error("MAX: refusing to start webhook without a secret (%s)", safe_url_for_log(self._webhook_url) if self._webhook_url else f"{self._webhook_host}:{self._webhook_port}{path}")
                 return False
             logger.warning(
                 "MAX: webhook started WITHOUT a secret on loopback %s "
                 "— development only; do not expose this port.",
-                self._webhook_url or f"{self._webhook_host}:{self._webhook_port}{path}",
+                safe_url_for_log(self._webhook_url) if self._webhook_url else f"{self._webhook_host}:{self._webhook_port}{path}",
             )
 
         app = self._build_webhook_app(web)
@@ -255,7 +281,8 @@ class WebhookMixin(MaxBaseMixin):
                 timeout=httpx.Timeout(10.0),
             )
         except Exception as e:  # noqa: BLE001 — transport error, adapter must not crash
-            return False, f"webhook registration transport error: {type(e).__name__}: {e}", True
+            self._note_transport_failure(e, self._http_client)
+            return False, f"webhook registration transport error: {type(e).__name__}", True
 
         if resp.status_code != 200:
             detail = (
@@ -273,7 +300,7 @@ class WebhookMixin(MaxBaseMixin):
             detail = payload.get("message") if isinstance(payload, dict) else None
             return False, f"webhook registration rejected: {detail or 'success=false'}", False
 
-        logger.info("MAX: webhook registered: %s", self._webhook_url)
+        logger.info("MAX: webhook registered: %s", safe_url_for_log(self._webhook_url))
         return True, "", False
 
     async def _teardown_webhook_server(self) -> None:

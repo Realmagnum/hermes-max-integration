@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import tempfile
+import threading
+from contextlib import ExitStack
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 from gateway.config import PlatformConfig
-from gateway.platforms.base import SendResult
 
 try:
     from ..ssl_support import get_max_ssl_context
@@ -24,7 +26,8 @@ from .base import (
 )
 from .media_diagnostics import MediaOperation, media_begin, media_event
 from .media_readiness import readiness_settings, send_ready_attachment
-from .media_upload import _ALLOWED_UPLOAD_HOSTS
+from .media_upload import _ALLOWED_UPLOAD_HOSTS, normalize_audio_for_max
+from .rate_limit import OutboundRateLimiter
 from .upload_stream import async_check_upload, post_file, upload_timeout
 
 logger = logging.getLogger(__name__)
@@ -33,7 +36,48 @@ logger = logging.getLogger(__name__)
 
 MAX_API_BASE = "https://platform-api2.max.ru"
 MAX_MESSAGE_LENGTH = 4000
-UPLOAD_DELAY = 2.0
+_STANDALONE_LIMITERS: dict[tuple[float, float], OutboundRateLimiter] = {}
+_STANDALONE_LIMITERS_LOCK = threading.Lock()
+
+
+def reset_standalone_rate_limiters() -> None:
+    """Clear cached standalone limiters (test isolation helper)."""
+    with _STANDALONE_LIMITERS_LOCK:
+        _STANDALONE_LIMITERS.clear()
+
+
+def _coerce_rate(raw: object, default: float) -> float:
+    if raw is None:
+        return default
+    try:
+        return max(0.0, float(str(raw).strip()))
+    except (TypeError, ValueError):
+        return default
+
+
+def _standalone_rate_limiter(pconfig: PlatformConfig) -> OutboundRateLimiter:
+    extra = getattr(pconfig, "extra", {}) or {}
+    per_chat = _coerce_rate(
+        os.getenv("MAX_RATE_PER_CHAT")
+        if "MAX_RATE_PER_CHAT" in os.environ
+        else extra.get("rate_per_chat"),
+        2.0,
+    )
+    global_rate = _coerce_rate(
+        os.getenv("MAX_RATE_GLOBAL")
+        if "MAX_RATE_GLOBAL" in os.environ
+        else extra.get("rate_global"),
+        30.0,
+    )
+    key = (per_chat, global_rate)
+    with _STANDALONE_LIMITERS_LOCK:
+        limiter = _STANDALONE_LIMITERS.get(key)
+        if limiter is None:
+            if len(_STANDALONE_LIMITERS) >= 8:
+                _STANDALONE_LIMITERS.clear()
+            limiter = OutboundRateLimiter(per_chat_rate=per_chat, global_rate=global_rate)
+            _STANDALONE_LIMITERS[key] = limiter
+        return limiter
 
 
 # ═════════════════════════════════════════════════════════════════════════
@@ -52,33 +96,6 @@ def _standalone_delivery_flags(pconfig: PlatformConfig) -> tuple[bool, bool]:
     else:
         disable_link_preview = bool(extra.get("disable_link_preview", False))
     return notify, disable_link_preview
-
-
-async def _send_max_message(pconfig: PlatformConfig, chat_id: str, message: str) -> SendResult:
-    """Send a message via Max API without the full adapter."""
-    token = _standalone_get_token(pconfig)
-    if not token:
-        return SendResult(success=False, error="MAX_BOT_TOKEN not configured")
-
-    params = _message_recipient_params(chat_id)
-    notify, disable_link_preview = _standalone_delivery_flags(pconfig)
-    if disable_link_preview:
-        params = {**params, "disable_link_preview": "true"}
-    body: dict[str, Any] = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown", "notify": notify}
-    headers = {"Authorization": token, "Content-Type": "application/json"}
-
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0), verify=get_max_ssl_context()) as client:
-            resp = await client.post(f"{MAX_API_BASE}/messages", params=params, json=body, headers=headers)
-            resp.raise_for_status()
-            data = check_max_json_response(resp.json())
-            return SendResult(
-                success=True,
-                message_id=str(data.get("message", {}).get("message_id", "")),
-            )
-    except Exception as exc:  # noqa: BLE001 — adapter must not crash on transport/API errors
-        logger.error("MAX: send_message failed: %s", exc)
-        return SendResult(success=False, error="Standalone send failed (see logs)")
 
 
 def _standalone_get_token(pconfig: PlatformConfig) -> str:
@@ -148,6 +165,7 @@ async def _standalone_send(
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0), verify=get_max_ssl_context()) as client:
                 notify, disable_link_preview = _standalone_delivery_flags(pconfig)
+                limiter = _standalone_rate_limiter(pconfig)
                 # 1. Send text message first
                 if message and message.strip():
                     params = _message_recipient_params(chat_id)
@@ -156,6 +174,7 @@ async def _standalone_send(
                     body: dict[str, Any] = {"text": message[:MAX_MESSAGE_LENGTH], "format": "markdown"}
                     if not notify:
                         body["notify"] = False
+                    await limiter.acquire(chat_id)
                     resp = await client.post(f"{MAX_API_BASE}/messages", params=params, json=body, headers=headers)
                     resp.raise_for_status()
                     data = check_max_json_response(resp.json())
@@ -168,13 +187,39 @@ async def _standalone_send(
                 for media_item in (media_files or []):
                     media_path, _ = media_item if isinstance(media_item, (list, tuple)) else (media_item, False)
                     _attach_type = _attachment_type(media_path)
+                    caption_source = media_path
                     processed_media += 1
-                    with MediaOperation("standalone", _attach_type) as operation:
+                    with MediaOperation("standalone", _attach_type) as operation, ExitStack() as artifacts:
                         media_begin("admission")
                         try:
                             file_size = await async_check_upload(media_path, _attach_type)
                         except (OSError, ValueError):
                             continue
+                        if _attach_type == "audio":
+                            media_begin("normalize")
+                            artifact_dir = artifacts.enter_context(
+                                tempfile.TemporaryDirectory(prefix="max-audio-")
+                            )
+                            conversion = asyncio.create_task(asyncio.to_thread(
+                                normalize_audio_for_max, media_path,
+                                output_dir=artifact_dir,
+                            ))
+                            try:
+                                normalized_path = await asyncio.shield(conversion)
+                            except asyncio.CancelledError:
+                                while not conversion.done():
+                                    try:
+                                        await asyncio.shield(conversion)
+                                    except asyncio.CancelledError:
+                                        continue
+                                raise
+                            if normalized_path != media_path:
+                                media_path = normalized_path
+                                media_begin("admission")
+                                try:
+                                    file_size = await async_check_upload(media_path, "audio")
+                                except (OSError, ValueError):
+                                    continue
                         _upload_token = ""
 
                         # Step 1: get upload URL
@@ -256,12 +301,13 @@ async def _standalone_send(
                         if disable_link_preview:
                             params = {**params, "disable_link_preview": "true"}
                         body = {
-                            "text": media_caption(caption, media_path),
+                            "text": media_caption(caption, caption_source),
                             "attachments": [{"type": _attach_type, "payload": {"token": file_token}}],
                         }
                         if not notify:
                             body["notify"] = False
                         attempts, timeout = readiness_settings(getattr(pconfig, "extra", {}) or {})
+                        await limiter.acquire(chat_id)
                         result = await send_ready_attachment(
                             client, f"{MAX_API_BASE}/messages", params, body,
                             attempts, timeout, headers=headers,

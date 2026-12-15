@@ -127,10 +127,18 @@ class SessionsMixin(MaxBaseMixin):
 
         first = last = role = ""
         tail: list[tuple[str, str]] = []
+        db = None
         try:
-            messages = SessionDB().get_messages(session_id, include_ancestors=True)
+            db = SessionDB()
+            messages = db.get_messages(session_id, include_ancestors=True)
         except Exception:  # noqa: BLE001 — context reminder is best-effort
             return first, last, role, tail
+        finally:
+            if db is not None:
+                try:
+                    db.close()
+                except Exception:  # noqa: BLE001, S110 — close must not hide the context path
+                    pass
         for message in messages:
             content = message.get("content")
             if not isinstance(content, str) or not content.strip():

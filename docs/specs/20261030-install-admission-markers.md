@@ -63,3 +63,7 @@ The first core commit pinning `1.64.0` is `65a82c53f94`, after all three. So no 
 Consequence, recorded rather than silently accepted: making CI a live gate for this class needs `CURRENT_CORE_SHA` moved to a core at or beyond `65a82c53f94`. Not done here — it moves the fixture hundreds of commits and its fallout across the suite is a separate decision. Until then the range itself is the guarantee: `>=1.62,<2` co-installs with any exact `1.x` pin at or above `1.62`, which covers every pin core has published to date.
 
 Not verified here: a live `hermes plugins install` from a published release, Windows/macOS hosts, the `sdist`/wheel build, and an actual Android (Termux) install. Core `dependency-audit` advisories are unrelated and stay tracked as BUILD-03.
+
+## Amendment 2026-12-15
+
+`scripts/setup-playwright.py` and `tests/test_setup_playwright.py` were removed by the [audit remediation](20261215-audit-remediation.md): the renderer no longer uses Playwright, so the installer was obsolete. The historical results above remain a record of that revision.

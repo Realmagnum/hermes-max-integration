@@ -88,7 +88,7 @@ hermes gateway setup
 - Токены привязаны к активному профилю Hermes; webhook и callbacks проверяются с отказом при отсутствии подтверждения. Скачивание медиа сохраняет allowlist хостов и защиту от SSRF.
 - Российский корневой сертификат Russian Trusted Root CA расширяет доверие **только клиентов MAX API/upload**. Скачивание вложений использует стандартное доверие TLS.
 - Локальные медиа остаются в `HERMES_HOME`. Нет телеметрии и кода автообновления плагина. API endpoint: `MAX_API_BASE` (`https://platform-api2.max.ru`); официальные медиа-хосты: `*.max.ru`, `*.oneme.ru`.
-- CI проверяет совместимость с минимальным Core (`0.21.4`), baseline и Hermes Agent `v1.0.0` (Olympus), выполняет SAST и чисто аудирует зависимости плагина (`[test,stt,tables]`, 0 advisories).
+- CI проверяет совместимость с минимальным Core (`0.21.4`), baseline и Hermes Agent `v1.0.0` (Olympus), выполняет SAST и чисто аудирует зависимости плагина (`[test,tables]`, 0 advisories).
 
 Подробности: [безопасность](docs/security_RU.md), [датированные проверки совместимости](docs/external-claims_RU.md) и [оставшиеся задачи](BACKLOG_RU.md). Изменения после `v2.11.0` объединены в **v2.12.0**; см. [changelog](CHANGELOG_RU.md).
 

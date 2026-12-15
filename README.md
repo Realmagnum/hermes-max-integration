@@ -88,7 +88,7 @@ Direct `hermes send -t max "MEDIA:/path/report.pdf"` and cron delivery work out 
 - Tokens follow the active Hermes profile; webhook and callback checks fail closed. Media downloads retain host allowlisting and SSRF protection.
 - The bundled Russian Trusted Root CA extends trust **only for MAX API/upload clients**. Attachment downloads use standard TLS trust.
 - Local media stays under `HERMES_HOME`. No plugin telemetry or self-updating code. API endpoint: `MAX_API_BASE` (`https://platform-api2.max.ru`); official media hosts: `*.max.ru`, `*.oneme.ru`.
-- CI tests against minimum Core (`0.21.4`), baseline, and Hermes Agent `v1.0.0` (Olympus), runs SAST checks, and audits plugin dependencies (`[test,stt,tables]`) cleanly with zero advisories.
+- CI tests against minimum Core (`0.21.4`), baseline, and Hermes Agent `v1.0.0` (Olympus), runs SAST checks, and audits plugin dependencies (`[test,tables]`) cleanly with zero advisories.
 
 Details: [security](docs/security.md), [dated compatibility evidence](docs/external-claims.md) and [outstanding work](BACKLOG.md). Changes since `v2.11.0` are consolidated in **v2.12.0**; see the [changelog](CHANGELOG.md).
 

@@ -42,8 +42,6 @@ def table_prompt_context(**kwargs):
 
     want_table = positive(tables)
     want_cards = positive(cards) or (list_layout and positive(lists))
-    if correction:
-        want_table, want_cards = False, True
     mode = 'table' if want_table and not want_cards else 'cards' if want_cards and not want_table else None
     context = ('Если ответ содержит таблицу данных, сохрани все столбцы и значения; '
                'выведи её обычной Markdown-таблицей со строкой |---|, без блока кода и псевдографики. ')

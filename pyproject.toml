@@ -16,14 +16,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Platform-specific extras carry core's own `sys_platform != 'android'` guard.
-# Hermes resolves the plugin workspace universally: an unguarded extra whose
-# packages ship no Android wheels fails the whole `uv lock` split and admission
-# refuses the plugin, even though the extra is never selected. Core guards the
-# same packages this way; keep the markers in sync with core's own pyproject.
-stt = ["faster-whisper>=1.0,<2; sys_platform != 'android'"]
 # CDP transport works with Core's websockets 15.0.1 pin; Pillow and wcwidth
 # provide the existing fallback. All are declared in plugin.yaml too.
+# STT is owned by Hermes Core; no plugin STT extra is declared.
 tables = [
     "websockets>=15,<17",
     "pillow>=12.3,<14",
@@ -53,19 +48,31 @@ test = [
 requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
-# The repo is a flat Hermes platform plugin: `adapter.py` plus the `mixins/`
-# sub-package, which Hermes core loads as a directory plugin
-# (`hermes_cli/plugins_loader.py` imports the plugin dir as
-# `hermes_plugins.<slug>` via `__init__.py` and relative imports). Setuptools
-# auto-discovery cannot be used here — the top-level `mixins/`, `skills/` and
-# `assets/` directories trigger "Multiple top-level packages discovered".
-# Declare the distribution contents explicitly instead.
-[tool.setuptools]
-py-modules = ["adapter", "ssl_support", "credential_support", "media_caption"]
+# The repository root is also a Hermes directory plugin (`__init__.py` plus
+# relative imports). For wheel installs the same root is mapped to an importable
+# package so `from .mixins...` and all resource lookups keep working without
+# changing the directory-plugin layout. Every shipped resource is declared
+# explicitly because setuptools auto-discovery cannot handle the flat tree.
+[project.entry-points."hermes_agent.plugins"]
+max-platform = "hermes_max_integration:register"
 
-[tool.setuptools.packages.find]
-include = ["mixins*"]
-namespaces = false
+[tool.setuptools]
+package-dir = {hermes_max_integration = ".", "hermes_max_integration.mixins" = "mixins"}
+packages = ["hermes_max_integration", "hermes_max_integration.mixins"]
+
+[tool.setuptools.package-data]
+hermes_max_integration = [
+    "plugin.yaml",
+    "after-install.md",
+    "after-install_RU.md",
+    "assets/certs/*",
+    "assets/*.jpg",
+    "assets/*.png",
+    "locales/*",
+    "skills/**/*",
+    "desktop/plugin.js",
+    "desktop/assets/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

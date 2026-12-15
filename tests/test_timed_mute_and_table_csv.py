@@ -60,9 +60,8 @@ async def test_mtc_001_timed_mute_suppresses_and_auto_expires(make_adapter, tmp_
 
 @pytest.mark.asyncio
 async def test_mtc_001_timed_mute_persists_and_enforces_group_owner_guard(make_adapter, tmp_path):
-    a = make_adapter(extra={"allowed_users": ["42", "99"], "group_policy": "open"})
+    a = make_adapter(extra={"allowed_users": ["42", "99"], "group_policy": "open", "group_allow_admin_from": ["42"]})
     a._muted_chats_path = tmp_path / "muted.json"
-    a._cross_session_users = {"42"}
     a.send = AsyncMock(return_value=SendResult(success=True))
 
     a._chat_muted_until["user:42"] = time.time() + 600.0

@@ -161,6 +161,19 @@ chat_id = chat.get("chat_id")
 
 An unknown prefix is logged and ignored (returns `None`).
 
+### Callback answers
+
+Подтверждения approval используют нативный endpoint ответа на callback, обновляя исходную карточку с кнопками на месте:
+
+```bash
+curl -X POST "https://platform-api2.max.ru/answers?callback_id=cb-77" \
+  -H "Authorization: {access_token}" \
+  -H "Content-Type: application/json" \
+  -d '{"message":{"text":"✅ Approved (once)","format":"markdown"}}'
+```
+
+Если у callback нет `callback_id` или запрос ответа не удался, адаптер откатывается на обычное сообщение-подтверждение.
+
 ## Upload API
 
 Uploading a media file takes two steps: get an upload URL, then push the file to

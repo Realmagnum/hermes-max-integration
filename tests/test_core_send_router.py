@@ -122,7 +122,6 @@ def max_http_boundary(monkeypatch):
 
     monkeypatch.setattr(standalone.httpx, "AsyncClient", client)
     monkeypatch.setattr("aiohttp.ClientSession", UploadSession)
-    monkeypatch.setattr(standalone, "UPLOAD_DELAY", 0)
     return requests, uploads, failure
 
 

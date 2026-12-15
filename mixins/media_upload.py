@@ -5,13 +5,14 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from gateway.platforms.base import SendResult
 
-from .base import MaxBaseMixin
+from .base import MaxBaseMixin, safe_url_for_log
 from .media_diagnostics import (
     identify_media_source,
     media_begin,
@@ -37,8 +38,6 @@ logger = logging.getLogger(__name__)
 # ── Constants ────────────────────────────────────────────────────────────
 
 MAX_API_BASE = "https://platform-api2.max.ru"
-# Upload admission uses UPLOAD_LIMITS in upload_stream; remote fetch has its own cap.
-UPLOAD_DELAY = 2.0
 
 # Audio containers the Max CDN accepts for type=audio attachments.
 # Verified: ogg/opus (native voice) and mp3 (edge TTS delivered fine).
@@ -59,12 +58,8 @@ _ALLOWED_UPLOAD_HOSTS = frozenset({
 
 
 def _safe_url_for_log(url: str) -> str:
-    """Strip credentials from URL for logging."""
-    parsed = urlparse(url)
-    if not parsed.scheme or not parsed.netloc:
-        return "[invalid-url]"
-    path = parsed.path or "/"
-    return f"{parsed.scheme}://{parsed.netloc}{path}"
+    """Strip credentials and query parameters from a URL for logging."""
+    return safe_url_for_log(url)
 
 
 # ── Audio container normalization ────────────────────────────────────────
@@ -121,38 +116,43 @@ def normalize_audio_for_max(path: str, *, output_dir: str | None = None) -> str:
     """Return a path whose audio container the Max CDN accepts.
 
     Idempotent: ogg/mp3 pass through unchanged (same file, same bytes);
-    other containers are transcoded to a NEW ``.ogg`` file next to the
-    source, or into the caller-owned ``output_dir`` when supplied. The
-    output directory must be private and retained until conversion completes.
-    (The CDN decides the format from the uploaded filename, so the
-    extension must be honest — an in-place transcode of a ``.wav`` path
-    still 415s). On any failure the original file is left untouched and
-    returned, so the caller can still try.
+    other containers are transcoded to a NEW ``normalized.ogg`` inside the
+    caller-owned private ``output_dir``. When ``output_dir`` is omitted, a
+    unique private directory is created instead of writing next to the
+    original (never overwrite or follow a user-controlled sibling path).
+    The owner retains the directory until conversion/upload completes and
+    removes it afterwards. On any failure the original file is left untouched
+    and returned, and a partial output is removed.
     """
     container = _sniff_audio_container(path)
     if container in _AUDIO_PASSTHROUGH_CONTAINERS or container == "unknown":
         return path
 
-    src = Path(path)
-    # Typed callers own a private temporary directory: never overwrite a sibling.
-    dst = Path(output_dir) / "normalized.ogg" if output_dir is not None else src.with_suffix(".ogg")
+    if output_dir is None:
+        output_dir = tempfile.mkdtemp(prefix="max-audio-")
+        if os.name != "nt":
+            os.chmod(output_dir, 0o700)
+    dst = Path(output_dir) / "normalized.ogg"
     try:
         if not _transcode_to_opus_ogg(path, str(dst)):
+            try:
+                dst.unlink(missing_ok=True)
+            except OSError:
+                pass
             return path
         return str(dst)
     except Exception:  # noqa: BLE001 — normalization must never break delivery
         media_event("normalize", "error")
         try:
-            if dst.exists():
-                dst.unlink()
+            dst.unlink(missing_ok=True)
         except OSError:
             pass
         return path
 
 
-def _normalize_with_source(path):
+def _normalize_with_source(path, output_dir: str):
     identify_media_source(path)
-    return normalize_audio_for_max(path)
+    return normalize_audio_for_max(path, output_dir=output_dir)
 
 
 class MediaUploadMixin(MaxBaseMixin):
@@ -190,34 +190,56 @@ class MediaUploadMixin(MaxBaseMixin):
         except Exception:  # noqa: BLE001, S110 — cosmetic action failure must not add log noise.
             pass
 
-        # Normalize audio to a Max-accepted container regardless of what the
-        # TTS provider emitted (wav/flac/m4a are rejected by the CDN with 415).
-        if mtype == "audio":
-            media_begin("normalize")
-            file_path = await asyncio.to_thread(_normalize_with_source, file_path)
+        artifact_dir: tempfile.TemporaryDirectory[str] | None = None
+        source_path = file_path
+        try:
+            # Normalize audio to a Max-accepted container regardless of what the
+            # TTS provider emitted (wav/flac/m4a are rejected by the CDN with 415).
+            if mtype == "audio":
+                media_begin("normalize")
+                artifact_dir = tempfile.TemporaryDirectory(prefix="max-audio-")
+                conversion = asyncio.create_task(asyncio.to_thread(
+                    _normalize_with_source, file_path, artifact_dir.name,
+                ))
+                try:
+                    file_path = await asyncio.shield(conversion)
+                except asyncio.CancelledError:
+                    # The worker cannot be stopped safely; keep the temp
+                    # directory alive until it finishes, then propagate.
+                    while not conversion.done():
+                        try:
+                            await asyncio.shield(conversion)
+                        except asyncio.CancelledError:
+                            continue
+                    raise
 
-        token = await self._upload(file_path, mtype)
-        if not token:
-            return SendResult(success=False, error="Upload failed")
+            token = await self._upload(file_path, mtype)
+            if not token:
+                return SendResult(success=False, error="Upload failed")
 
-        body: dict[str, Any] = {
-            "text": media_caption(caption, file_path),
-            "attachments": [{"type": mtype, "payload": {"token": token}}],
-        }
-        if reply_to:
-            body["link"] = {"type": "REPLY", "mid": reply_to}
+            body: dict[str, Any] = {
+                "text": media_caption(caption, source_path),
+                "attachments": [{"type": mtype, "payload": {"token": token}}],
+            }
+            if reply_to:
+                body["link"] = {"type": "REPLY", "mid": reply_to}
 
-        return await self._send_attachment_body(chat_id, body)
+            return await self._send_attachment_body(chat_id, body)
+        finally:
+            if artifact_dir is not None:
+                artifact_dir.cleanup()
 
     async def _send_attachment_body(self, chat_id: str, body: dict[str, Any]) -> SendResult:
         """Send a validated attachment body; ambiguous effects are not repeated."""
         params = self._apply_link_preview_param(self._resolve_recipient_params(chat_id))
         if self._is_quiet_hours():
             body = {**body, "notify": False}
+        client = await self._ensure_http_client()
         await self._acquire_rate_limit(chat_id)
         result = await send_ready_attachment(
-            self._http_client, f"{MAX_API_BASE}/messages", params, body,
+            client, f"{MAX_API_BASE}/messages", params, body,
             self._media_ready_attempts, self._media_ready_timeout,
+            on_transport_error=lambda exc: self._note_transport_failure(exc, client),
         )
         if result.success:
             try:

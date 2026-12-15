@@ -32,6 +32,8 @@ Authorization order is global user access, then group access, then the existing 
 
 Everyone in the group can see the bot's replies and delivered files, including people barred from requesting work. Use DMs for private tasks. Per-user group sessions separate conversation context when Core `group_sessions_per_user=true` (checked default); this is not file, credential or tool isolation. A plugin allowlist grants access to the shared Hermes profile, not a reduced family role. Core slash-command administration is a separate policy; plugin trust does not automatically make someone a Core administrator.
 
+The status panel's approval/YOLO picker, `/mute`, and panel disable/repin actions are additionally restricted in groups to the explicit `MAX_GROUP_ADMIN_USERS` / `platforms.max.group_allow_admin_from` list. An empty list denies those group actions to everyone; it never falls back to allowed users or cross-session owners. Group panels also render only profile-level model/approval settings, without member session titles, IDs or token counters.
+
 Keep `MAX_CROSS_SESSION_USERS` limited to owners who may access cross-platform history. Do not copy a family allowlist there automatically. Private session search and switching belong in DMs when results must remain private. The plugin provides no MAX mention-only gate; do not assume messages require an @mention. For different tool privileges or different people per group, use separately configured agent profiles/bots with independent resources.
 
 ## First-install defaults

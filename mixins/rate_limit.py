@@ -16,9 +16,18 @@ class _TokenBucket:
         self.updated_at = now
 
     def reserve(self, now: float) -> float:
-        """Reserve 1 token; return seconds caller must sleep before sending."""
+        """Reserve 1 token; return seconds caller must sleep before sending.
+
+        Reservations against a future-debt bucket are serialized: if a prior
+        caller already reserved the next token at ``updated_at > now``, this
+        caller's wait includes that existing debt plus one interval.
+        """
         if self.rate <= 0:
             return 0.0
+        interval = 1.0 / self.rate
+        if now < self.updated_at:
+            self.updated_at += interval
+            return (self.updated_at - interval - now) + interval
         elapsed = max(0.0, now - self.updated_at)
         self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
         self.updated_at = now

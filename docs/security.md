@@ -66,8 +66,8 @@ With this configuration exactly one user can reach the bot, no inbound ports are
 - **Webhook** requires public HTTPS: MAX connects to port 443 only. TLS terminates on a reverse proxy (Caddy/Nginx/Traefik/Cloudflare Tunnel) while the plugin listener binds to `127.0.0.1:8646`.
 - **Webhook secret** is sent by MAX as the raw value of the `X-Max-Bot-Api-Secret` header (not an HMAC signature); the plugin compares it with `secrets.compare_digest`. Without a valid secret, the handler responds with 403 before parsing the request body (SEC-04).
 - **Firewall**: port `8646` must not be reachable from outside. Allow inbound 443 to the reverse proxy only; deny the rest.
-- **Built-in rate limiting** for the webhook is 30 requests / 10 seconds per IP, in process memory: it resets on restart and does not distinguish clients behind a proxy. It guards against bursts, not against a targeted attack.
-- **`/health`** is served without authentication and only proves the process is up. Readiness to receive traffic is verified via `/ready` (CODE-05).
+- **Built-in rate limiting** for the webhook is 30 authenticated requests / 10 seconds per IP, in process memory: it resets on restart and does not distinguish clients behind a proxy. Invalid-secret requests are rejected before rate accounting, so a third-party flood cannot consume the legitimate sender's slots. It guards against bursts, not against a targeted attack.
+- **`/health`** is served without authentication and only proves the process is up. Readiness to receive traffic is verified via `/ready` (CODE-05). Extended telemetry (`/metrics`, `/health?backpressure=1`, and telemetry fields on `/ready`) requires the configured `X-Max-Bot-Api-Secret` header; without a configured secret it is limited to loopback development.
 
 ## What is implemented — and how well it was verified
 
@@ -79,7 +79,7 @@ With this configuration exactly one user can reach the bot, no inbound ports are
 | Token isolation during media download | S/R | download client without Authorization; token is not transmitted to external URLs (SEC-02) |
 | Constant-time secret comparison | S | `secrets.compare_digest`, fail-closed check before reading request body (SEC-04) |
 | Cache directory permissions | S | audio cache and PNG table directory created with `mode=0o700` |
-| Log sanitization | S | userinfo and query strings stripped from URLs (`_safe_url_for_log`), token is never logged |
+| Log sanitization | S | one shared sanitizer strips userinfo, query strings and fragments from URLs; raw inbound payloads are not logged; token is never logged |
 | Incoming media limits | S/R | limits on attachment size (`MAX_INBOUND_MEDIA_MAX_BYTES`), total size (`MAX_INBOUND_MEDIA_TOTAL_BYTES`), timeout (SEC-07) |
 | CI checks and tests | E | see current CI for pytest, ruff, bandit and pip-audit status; counts vary by revision |
 
@@ -107,7 +107,7 @@ These audit findings describe changes at the stated revisions. Re-check current 
 | PNG tables | `~/.hermes/table_images/` | render cache whose key includes layout and engine |
 | Message dedup | process memory (5 minutes) | not persistent, resets on restart |
 | Sessions | Hermes core (SessionDB) | `/sessions` isolated from other platforms by default (SEC-05) |
-| Logs | Hermes gateway log | URLs are logged without query and userinfo; message content is not redacted |
+| Logs | Hermes gateway log | One sanitizer removes query, fragment and userinfo from URLs; raw inbound payloads are not logged; message content is not redacted |
 | Network | MAX API | CDP connects to a local Chromium debugging endpoint; table rendering must not load remote resources or expose that endpoint outside loopback. Install `websockets` through the Hermes dependency workflow; the plugin does not auto-download Chromium at runtime |
 
 For CDP table rendering, install Chromium locally on the Hermes host and keep its

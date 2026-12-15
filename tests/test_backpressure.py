@@ -370,7 +370,7 @@ class TestMetrics:
                 assert health.status_code == 200
                 assert health.json() == {"status": "ok"}
 
-                # Telemetry exposed via query param or dedicated /metrics endpoint
+                # Telemetry is loopback-only in secretless dev mode.
                 resp = await client.get(f"http://127.0.0.1:{port}/health?backpressure=1")
                 assert resp.status_code == 200
                 body = resp.json()

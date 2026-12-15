@@ -58,10 +58,10 @@ async def test_sqh_002_adapter_and_standalone_send_respect_quiet_hours(make_adap
     monkeypatch.setattr(standalone, "_standalone_get_token", lambda _: "dummy-token")
     monkeypatch.setattr(standalone.httpx, "AsyncClient", lambda **_: max_api.client())
     monkeypatch.setattr(standalone, "is_quiet_now", lambda window, now=None: True)
-    sres = await standalone._send_max_message(
+    sres = await standalone._standalone_send(
         PlatformConfig(enabled=True, extra={"quiet_hours": "23:00-08:00"}), "user:42", "Quiet cron",
     )
-    assert sres.success is True
+    assert sres["success"] is True
     assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["notify"] is False
 
 
