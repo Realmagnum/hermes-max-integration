@@ -195,6 +195,7 @@ from .mixins.models import (
 from .mixins.rate_limit import OutboundRateLimiter
 from .mixins.reply_routing import ReplySessionIndex
 from .mixins.sessions import SessionsMixin
+from .mixins.settings_panel import SettingsPanelMixin
 from .mixins.standalone import (  # noqa: F401 — re-export (tests use adapter._standalone_get_token)
     _standalone_get_token,
     _standalone_send,
@@ -787,7 +788,7 @@ class _StreamEditState:
 
 # ── MaxAdapter ───────────────────────────────────────────────────────────
 
-class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAuthMixin, WebhookMixin, SessionsMixin, ModelPickerMixin, StatusPanelMixin, BasePlatformAdapter):
+class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAuthMixin, WebhookMixin, SessionsMixin, SettingsPanelMixin, ModelPickerMixin, StatusPanelMixin, BasePlatformAdapter):
     """MAX messenger platform adapter (voice transcription via Hermes core STT)."""
 
     def __init__(self, config: PlatformConfig):
@@ -1267,6 +1268,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             {"name": "mute", "description": "Заглушить / включить ответы бота в этом чате"},
             {"name": "context", "description": "Использование контекстного окна"},
             {"name": "panel", "description": "Панель статуса сессии (on|off|refresh|repin)"},
+            {"name": "maxsettings", "description": "Интерактивные настройки плагина MAX"},
         ]
         client = None
         try:
@@ -2186,6 +2188,10 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         if text.split(maxsplit=1)[:1] == ["/panel"]:
             await self._handle_panel_command(text, scoped_chat_id, user_id)
+            return None
+
+        if text.split(maxsplit=1)[:1] == ["/maxsettings"]:
+            await self._handle_max_settings_command(scoped_chat_id, user_id)
             return None
 
         # MTC-001: timed /mute <duration> and /unmute (per-chat local timer).
@@ -3999,6 +4005,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             return await self._handle_choice_callback(data, user_id, scoped_chat_id, message_id)
         elif prefix == "rply":
             return await self._handle_reply_switch_callback(data, user_id, scoped_chat_id, message_id)
+        elif prefix == "maxcfg":
+            return await self._handle_max_settings_callback(data, user_id, scoped_chat_id, message_id)
         else:
             logger.warning("MAX: unknown callback prefix: %s", prefix)
             return None

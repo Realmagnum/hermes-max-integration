@@ -77,11 +77,11 @@ Direct `hermes send -t max "MEDIA:/path/report.pdf"` and cron delivery work out 
 
 ## ⌨️ Slash commands
 
-24 commands are registered when possible; registration failure is non-fatal (including `/panel [on|off|refresh|repin]`).
+25 commands are registered when possible; registration failure is non-fatal (including `/panel [on|off|refresh|repin]` and `/maxsettings`).
 
 **Core:** `/start`, `/new` (`/reset`), `/status`, `/model`, `/resume`, `/sessions`, `/help`, `/tablelayout`, `/stop`, `/config`, `/restart`.
 
-**Additional:** `/retry`, `/undo [N]`, `/title [name]`, `/branch` (`/fork`), `/compress` (`/compact`), `/rollback [number]`, `/background` (`/bg`, `/btw`), `/agents` (`/tasks`), `/queue` (`/q`), `/topic`, `/mute`, `/context`.
+**Additional:** `/retry`, `/undo [N]`, `/title [name]`, `/branch` (`/fork`), `/compress` (`/compact`), `/rollback [number]`, `/background` (`/bg`, `/btw`), `/agents` (`/tasks`), `/queue` (`/q`), `/topic`, `/mute`, `/context`, `/maxsettings`.
 
 ## 🛡️ Security and compatibility
 

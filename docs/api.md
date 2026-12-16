@@ -162,6 +162,7 @@ chat_id = chat.get("chat_id")
 | `sc` | `sc:{choice}:{confirm_id}` | Slash-command confirmation (`once` / `always` / `cancel`) |
 | `clarify` | `clarify:{clarify_id}:{index}`, `clarify:{clarify_id}:other` | Clarify choice (free-text input for `other`) |
 | `model` | `model:provider:{slug}`, `model:pick:{model}:{provider}`, `model:page:{provider}:{page}`, `model:back` | Model picker |
+| `maxcfg` | `maxcfg:{interaction_id}:{action}` | Owner-only `/maxsettings` runtime toggles (`table_image`, `table_layout`, `voice_after_text`, `resume_tail`, `sessions_all`, `close`) |
 
 An unknown prefix is logged and ignored (returns `None`).
 
@@ -330,8 +331,7 @@ curl -X DELETE "https://platform-api2.max.ru/messages?message_id=mid-abc123" \
 
 ### Register Commands
 
-The plugin automatically registers 24 commands via `PATCH /me/commands` on
-startup.
+The plugin automatically registers 25 commands (including `/maxsettings`) via `PATCH /me/commands` on startup.
 
 **Check registered commands:**
 

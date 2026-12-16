@@ -315,6 +315,10 @@ platforms:
 Environment variable: `MAX_CROSS_SESSION_USERS="OWNER_MAX_USER_ID"`.
 Despite its name, `MAX_CROSS_SESSION=true` also enables the MAX-only button picker. Configure `MAX_CROSS_SESSION_USERS` explicitly. When disabled or when the caller is not an owner, `/sessions` and `/resume` remain Core commands without plugin buttons. A closed bot may use its user allowlist as the owner fallback; `MAX_ALLOW_ALL_USERS=true` disables that fallback. Never grant cross-platform history access to every visitor.
 
+## Owner Runtime Settings Panel (`/maxsettings`)
+
+Authorized owners (explicit `MAX_CROSS_SESSION_USERS`, or `MAX_ALLOWED_USERS` when `MAX_ALLOW_ALL_USERS=false`; denied when `MAX_ALLOW_ALL_USERS=true` without an explicit owner) can run `/maxsettings` to toggle MAX runtime options in place (`PUT /messages`, `900s` TTL, bound to owner and `message_id`) without modifying `.env` or restarting the gateway: `table_image`, `table_layout` (`auto` → `table` → `cards`), `voice_after_text`, `resume_tail`, and `sessions_all`.
+
 ## Standalone Sender
 
 `_standalone_send()` — send messages from cron/send_message without core modification.

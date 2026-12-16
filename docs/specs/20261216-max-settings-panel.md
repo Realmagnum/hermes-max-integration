@@ -2,7 +2,7 @@
 
 [Russian version](20261216-max-settings-panel_RU.md)
 
-Status: **Planned** (2026-12-16).
+Status: **Implemented** (2026-12-16).
 
 ## Goal
 

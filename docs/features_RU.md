@@ -313,6 +313,10 @@ platforms:
 Переменная окружения: `MAX_CROSS_SESSION_USERS="OWNER_MAX_USER_ID"`.
 Несмотря на имя, `MAX_CROSS_SESSION=true` включает и MAX-список с кнопками. Укажите `MAX_CROSS_SESSION_USERS` явно. Если флаг выключен или пользователь не является владельцем, `/sessions` и `/resume` остаются командами Core без кнопок плагина. При закрытом боте список разрешённых пользователей служит fallback владельцев; при `MAX_ALLOW_ALL_USERS=true` fallback отключён. Не включайте межплатформенный доступ всем посетителям.
 
+## Интерактивная панель настроек владельца (`/maxsettings`)
+
+Авторизованные владельцы (явный список `MAX_CROSS_SESSION_USERS` или `MAX_ALLOWED_USERS` при `MAX_ALLOW_ALL_USERS=false`; при `MAX_ALLOW_ALL_USERS=true` без явного владельца доступ закрыт) могут вызвать `/maxsettings` для переключения runtime-опций MAX на месте (`PUT /messages`, TTL `900s`, привязка к владельцу и `message_id`) без правки `.env` и перезапуска gateway: `table_image`, `table_layout` (`auto` → `table` → `cards`), `voice_after_text`, `resume_tail` и `sessions_all`.
+
 ## Автономная отправка
 
 `_standalone_send()` — send messages from cron/send_message without core modification.
