@@ -151,22 +151,34 @@ except ImportError:  # pragma: no cover — very old Core
 # keyword at all (Core 0.21.4 has neither). Probe BOTH, because importing the class
 # successfully says nothing about the registration entry accepting it — asserting otherwise
 # raises TypeError inside `register()` and takes the whole plugin down on minimum Core.
-def _core_accepts_standalone_policy() -> bool:
-    """True only when this Core can store a StandaloneSendPolicy on a platform entry."""
+def _core_accepts_kwarg(name: str) -> bool:
+    """True when this Core's PlatformEntry accepts the ``name`` registration keyword.
+
+    Passing an unknown kwarg raises TypeError inside ``register()`` and would take the
+    whole platform down, so every optional entry field is probed before declaration.
+    """
     try:
         from gateway.platform_registry import PlatformEntry
-        from gateway.platforms.send_targets import StandaloneSendPolicy  # noqa: F401
     except ImportError:  # pragma: no cover — older Hermes core
         return False
     fields = getattr(PlatformEntry, "__dataclass_fields__", None)
     if isinstance(fields, dict):
-        return "standalone_send" in fields
+        return name in fields
     try:  # not a dataclass: fall back to the constructor signature
         import inspect
 
-        return "standalone_send" in inspect.signature(PlatformEntry).parameters
+        return name in inspect.signature(PlatformEntry).parameters
     except (TypeError, ValueError):  # pragma: no cover — unreadable signature
         return False
+
+
+def _core_accepts_standalone_policy() -> bool:
+    """True only when this Core can store a StandaloneSendPolicy on a platform entry."""
+    try:
+        from gateway.platforms.send_targets import StandaloneSendPolicy  # noqa: F401
+    except ImportError:  # pragma: no cover — older Hermes core
+        return False
+    return _core_accepts_kwarg("standalone_send")
 
 
 _STANDALONE_POLICY_SUPPORTED = _core_accepts_standalone_policy()
@@ -262,12 +274,16 @@ def _can_send_as_plain_text(text: str) -> bool:
 _STANDALONE_SEND_POLICY = (
     StandaloneSendPolicy(label="Max", media=True, captionable=True) if StandaloneSendPolicy else None
 )
-# Only pass `standalone_send` when this Core's PlatformEntry accepts it: on Core 0.21.4 the
-# keyword does not exist and passing it raises TypeError, so the whole registration (and with
-# it the platform) would fail. Media then keeps the old text-only behaviour there.
-_PLATFORM_ENTRY_EXTRA = (
-    {"standalone_send": _STANDALONE_SEND_POLICY} if _STANDALONE_POLICY_SUPPORTED else {}
-)
+
+# VOX-001: with ``opus_voice`` Core writes auto-TTS to a `.ogg` path and guarantees real
+# Ogg/Opus bytes for every provider (MAX voice bubbles are native Opus); without the
+# trait Core targets `.mp3` and a WAV-emitting provider lands misnamed behind the
+# adapter's upload-time transcode.
+_PLATFORM_ENTRY_EXTRA = {}
+if _STANDALONE_POLICY_SUPPORTED:
+    _PLATFORM_ENTRY_EXTRA["standalone_send"] = _STANDALONE_SEND_POLICY
+if _core_accepts_kwarg("opus_voice"):
+    _PLATFORM_ENTRY_EXTRA["opus_voice"] = True
 
 # A replaced outbound client is closed this many seconds after the swap: past
 # the client's own ``Timeout(30.0)``, so no request that started on it can
