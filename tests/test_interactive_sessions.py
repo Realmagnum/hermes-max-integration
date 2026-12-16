@@ -126,12 +126,14 @@ class TestInteractiveSessionPicker:
         assert len(keyboard[2]) == 2
         assert keyboard[2][1]["text"] == "💻 12"
 
-        # Row 4: Action row (Refresh & Cancel)
-        assert len(keyboard[3]) == 2
+        # Row 4: Action row (Refresh, Scope Toggle & Cancel)
+        assert len(keyboard[3]) == 3
         assert keyboard[3][0]["text"] == "🔄 Обновить"
         assert keyboard[3][0]["payload"] == "session:act789:refresh"
-        assert keyboard[3][1]["text"] == "❌ Отмена"
-        assert keyboard[3][1]["payload"] == "session:act789:cancel"
+        assert keyboard[3][1]["text"] == "🟣 MAX"
+        assert keyboard[3][1]["payload"] == "session:act789:scope"
+        assert keyboard[3][2]["text"] == "❌ Отмена"
+        assert keyboard[3][2]["payload"] == "session:act789:cancel"
 
     @pytest.mark.asyncio
     async def test_sess_003_callback_authorization_fail_closed(self):

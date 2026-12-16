@@ -89,12 +89,21 @@ class SessionsMixin(MaxBaseMixin):
                 buttons = []
         if buttons:
             keyboard.append(buttons)
-        keyboard.append([
+        action_row: list[dict[str, str]] = [
             {"type": "callback", "text": "🔄 Обновить",
              "payload": f"session:{interaction_id}:refresh"},
+        ]
+        if not search:
+            action_row.append({
+                "type": "callback",
+                "text": "🟣 MAX" if include_all else "🌐 Все",
+                "payload": f"session:{interaction_id}:scope",
+            })
+        action_row.append(
             {"type": "callback", "text": "❌ Отмена",
              "payload": f"session:{interaction_id}:cancel"},
-        ])
+        )
+        keyboard.append(action_row)
         lines.append("Нажмите кнопку с номером нужной сессии.")
         lines.append("`/resume <id>` — переключиться • `/sessions all` — все платформы")
         lines.append("`/sessions search <query>` — поиск по сессиям")
@@ -290,7 +299,7 @@ class SessionsMixin(MaxBaseMixin):
             index = int(parts[3])
             if not 1 <= index <= len(pending.get("rows") or []):
                 return None
-        elif action not in {"refresh", "cancel"} or len(parts) != 3:
+        elif action not in {"refresh", "scope", "cancel"} or len(parts) != 3:
             return None
         record, _reason = self._consume_interaction(
             "session", interaction_id,
@@ -302,23 +311,29 @@ class SessionsMixin(MaxBaseMixin):
         if action == "cancel":
             await self._remove_picker_message(scoped_chat, message_id, "❌ Выбор сессии отменён")
             return None
-        if action == "refresh":
-            search = record.get("search")
+        if action in {"refresh", "scope"}:
+            search = None if action == "scope" else record.get("search")
+            target_include_all = (
+                not bool(record.get("include_all"))
+                if action == "scope"
+                else bool(record.get("include_all"))
+            )
+            target_limit = record.get("limit", self._sessions_limit)
             try:
                 fresh = await asyncio.to_thread(
-                    self._query_sessions, search, include_all=bool(record.get("include_all")),
-                    limit=record.get("limit", self._sessions_limit),
+                    self._query_sessions, search, include_all=target_include_all,
+                    limit=target_limit,
                 )
             except Exception as exc:  # noqa: BLE001 — adapter must not crash
-                logger.warning("MAX: session refresh failed: %s", exc)
+                logger.warning("MAX: session %s failed: %s", action, exc)
                 await self._remove_picker_message(scoped_chat, message_id, "⚠️ Не удалось обновить список сессий.")
                 await self.send(scoped_chat, "⚠️ Не удалось обновить список сессий. Повторите /sessions.")
                 return None
             if fresh:
                 updated = await self._post_session_picker(
                     scoped_chat, user_id, fresh, search,
-                    include_all=bool(record.get("include_all")),
-                    limit=record.get("limit", self._sessions_limit),
+                    include_all=target_include_all,
+                    limit=target_limit,
                     edit_message_id=message_id,
                 )
                 if updated is None:
@@ -329,8 +344,8 @@ class SessionsMixin(MaxBaseMixin):
                         ttl=PICKER_TTL_SECONDS,
                     )
                     restored["rows"] = record.get("rows") or []
-                    restored["limit"] = record.get("limit", self._sessions_limit)
-                    restored["search"] = search
+                    restored["limit"] = target_limit
+                    restored["search"] = record.get("search")
                     restored["include_all"] = bool(record.get("include_all"))
             else:
                 await self._remove_picker_message(scoped_chat, message_id, "📭 Сессии не найдены")

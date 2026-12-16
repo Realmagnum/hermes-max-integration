@@ -162,7 +162,7 @@ def test_yaml_and_standalone_settings(monkeypatch, default_all):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["refresh:extra", "cancel:extra"])
+@pytest.mark.parametrize("action", ["refresh:extra", "scope:extra", "cancel:extra"])
 async def test_malformed_callback_preserves_owner_state(action):
     a = make_adapter()
     a._post_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker"))
@@ -213,3 +213,118 @@ async def test_pck_004_refresh_edits_in_place_and_preserves_picker_on_double_fai
     a.delete_message.assert_not_awaited()
     assert iid2 in a._session_picker_state
     assert a._session_picker_state[iid2]["message_id"] == "picker-1"
+
+
+def test_ssp_001_scope_toggle_button_visibility():
+    a = make_adapter()
+    rows = [{"id": "s1", "source": "max", "title": "T"}]
+
+    _, kb_max = a._session_picker_card(rows, search=None, interaction_id="i1", include_all=False)
+    assert [b["text"] for b in kb_max[-1]] == ["🔄 Обновить", "🌐 Все", "❌ Отмена"]
+    assert kb_max[-1][1]["payload"] == "session:i1:scope"
+
+    _, kb_all = a._session_picker_card(rows, search=None, interaction_id="i2", include_all=True)
+    assert [b["text"] for b in kb_all[-1]] == ["🔄 Обновить", "🟣 MAX", "❌ Отмена"]
+    assert kb_all[-1][1]["payload"] == "session:i2:scope"
+
+    _, kb_search = a._session_picker_card(rows, search="query", interaction_id="i3", include_all=True)
+    assert [b["text"] for b in kb_search[-1]] == ["🔄 Обновить", "❌ Отмена"]
+
+
+@pytest.mark.asyncio
+async def test_ssp_002_scope_toggle_in_place_preserves_limit_and_message_id():
+    a = make_adapter(sessions_limit=3)
+    max_rows = [{"id": f"m{i}", "source": "max", "title": f"Max {i}"} for i in range(4)]
+    all_rows = [{"id": f"a{i}", "source": "cli", "title": f"All {i}"} for i in range(4)]
+    a._post_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-1"))
+    a._edit_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-1"))
+    a.delete_message = AsyncMock(return_value=SendResult(success=True))
+
+    await a._post_session_picker("user:42", "42", max_rows, None, include_all=False, limit=3)
+    iid1 = next(iter(a._session_picker_state))
+    assert a._session_picker_state[iid1]["include_all"] is False
+
+    seen_calls = []
+
+    def fake_query(search, *, include_all=False, limit=10):
+        seen_calls.append((search, include_all, limit))
+        return (all_rows if include_all else max_rows)[:limit]
+
+    a._query_sessions = fake_query
+    await a._handle_session_callback(f"session:{iid1}:scope", "42", "user:42", "picker-1")
+
+    assert seen_calls == [(None, True, 3)]
+    a._edit_interactive.assert_awaited_once()
+    a.delete_message.assert_not_awaited()
+    assert iid1 not in a._session_picker_state
+    iid2 = next(iter(a._session_picker_state))
+    assert iid2 != iid1
+    rec2 = a._session_picker_state[iid2]
+    assert rec2["include_all"] is True
+    assert rec2["limit"] == 3
+    assert rec2["message_id"] == "picker-1"
+    assert [r["id"] for r in rec2["rows"]] == ["a0", "a1", "a2"]
+    # New keyboard now offers 🟣 MAX
+    edited_kb = a._edit_interactive.await_args.args[3]
+    assert edited_kb[-1][1]["text"] == "🟣 MAX"
+
+    # Toggle back to MAX-only
+    await a._handle_session_callback(f"session:{iid2}:scope", "42", "user:42", "picker-1")
+    assert seen_calls[-1] == (None, False, 3)
+    iid3 = next(iter(a._session_picker_state))
+    assert a._session_picker_state[iid3]["include_all"] is False
+
+
+@pytest.mark.asyncio
+async def test_ssp_002_scope_toggle_empty_error_and_double_failure_rollback():
+    a = make_adapter()
+    a._post_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-1"))
+    a._edit_interactive = AsyncMock(return_value=SendResult(success=False, error="edit err"))
+    a.delete_message = AsyncMock(return_value=SendResult(success=True))
+    a.send = AsyncMock()
+
+    await a._post_session_picker("user:42", "42", [{"id": "s1", "source": "cli"}], None, include_all=True)
+    iid = next(iter(a._session_picker_state))
+
+    # Double failure keeps previous state (including include_all=True)
+    a._post_interactive = AsyncMock(return_value=SendResult(success=False, error="post err"))
+    a._query_sessions = lambda *args, **kwargs: [{"id": "s2", "source": "max"}]
+    await a._handle_session_callback(f"session:{iid}:scope", "42", "user:42", "picker-1")
+    assert iid in a._session_picker_state
+    assert a._session_picker_state[iid]["include_all"] is True
+    assert a._session_picker_state[iid]["message_id"] == "picker-1"
+
+    # Empty toggled scope notifies without crashing
+    a._query_sessions = lambda *args, **kwargs: []
+    await a._handle_session_callback(f"session:{iid}:scope", "42", "user:42", "picker-1")
+    assert "Сессии не найдены" in a.send.await_args.args[1]
+    assert not a._session_picker_state
+
+    # Store error notifies cleanly
+    a._post_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-2"))
+    await a._post_session_picker("user:42", "42", [{"id": "s1", "source": "max"}], None, include_all=False)
+    iid_err = next(iter(a._session_picker_state))
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("db error")
+
+    a._query_sessions = broken
+    await a._handle_session_callback(f"session:{iid_err}:scope", "42", "user:42", "picker-2")
+    assert "⚠️" in a.send.await_args.args[1]
+    assert not a._session_picker_state
+
+
+@pytest.mark.asyncio
+async def test_ssp_003_scope_toggle_rejects_foreign_and_stale():
+    a = make_adapter()
+    a._post_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-1"))
+    a._edit_interactive = AsyncMock(return_value=SendResult(success=True, message_id="picker-1"))
+    record = await a._post_session_picker(
+        "user:42", "42", [{"id": "s1", "source": "max"}], None, include_all=False,
+    )
+    iid = next(iter(a._session_picker_state))
+
+    assert await a._handle_session_callback(f"session:{iid}:scope", "99", "user:42", "picker-1") is None
+    assert await a._handle_session_callback(f"session:{iid}:scope", "42", "user:42", "stale-mid") is None
+    a._edit_interactive.assert_not_awaited()
+    assert a._session_picker_state[iid] is record
