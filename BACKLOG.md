@@ -13,7 +13,6 @@ Reviewed 2026-12-13 against `b74e50f`; release `v2.12.0` published (`951eca7`, P
 
 ## Planned improvements (P2)
 
-- [ ] **RMD-001–004 · P2 — Quick recent models in `/model`.** Persist up to 4 recently picked `(provider, model)` pairs in `<HERMES_HOME>/max_recent_models.json` (`0o600`) and show them as a 1-tap `⭐` top block on the first `/model` screen. Contract: [Micro-Spec](docs/specs/20261216-recent-models-picker.md).
 - [ ] **MST-001–005 · P2 — Interactive `/maxsettings` runtime panel.** Owner-only in-chat settings card edited in place (`PUT /messages`) for `table_as_image`, `table_layout`, `voice_after_text`, `sessions_resume_full_tail`, and `sessions_default_all`. Contract: [Micro-Spec](docs/specs/20261216-max-settings-panel.md).
 - [ ] **SSP-001–003 · P2 — In-place scope toggle in `/sessions`.** Add a `🌐 Все` / `🟣 MAX` button next to `🔄 Обновить` in `/sessions` to switch between MAX-only and all-platform lists in place without retyping commands. Contract: [Micro-Spec](docs/specs/20261216-sessions-scope-toggle.md).
 - [ ] **MRG-001–005 · P2 — Optional inbound message & album merger (`MAX_MESSAGE_MERGE_MS`).** Opt-in (`default: 0`, `0..5000 ms`) debounce coalescing of rapid same-user text/photo bursts into one `MessageEvent` with command/clarify bypass and hard caps. Contract: [Micro-Spec](docs/specs/20261216-inbound-message-merger.md).

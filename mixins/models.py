@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
+from pathlib import Path
 from typing import Any
 
 from gateway.platforms.base import MessageEvent, SendResult
@@ -12,10 +15,149 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 4000
 MODEL_PICKER_TTL_SECONDS = 900.0
+RECENT_MODELS_MAX = 4
 
 
 class ModelPickerMixin(MaxBaseMixin):
     """Interactive two-step /model picker with in-place editing and safe fallback."""
+
+    def _get_recent_models_path(self) -> Path:
+        configured = getattr(self, "_recent_models_path", None)
+        if isinstance(configured, Path):
+            return configured
+        if configured:
+            return Path(str(configured))
+        hermes_home = Path(os.getenv("HERMES_HOME") or (Path.home() / ".hermes"))
+        return hermes_home / "max_recent_models.json"
+
+    def _load_recent_models(self) -> list[tuple[str, str]]:
+        path = self._get_recent_models_path()
+        try:
+            if not path.is_file():
+                return []
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 — corrupt or unreadable state must never break /model
+            logger.debug("MAX: ignoring unreadable recent models %s: %s", path, exc)
+            return []
+        if not isinstance(raw, list):
+            logger.debug("MAX: ignoring non-list recent models %s", path)
+            return []
+
+        result: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for entry in raw:
+            provider = ""
+            model = ""
+            if isinstance(entry, dict):
+                provider = str(entry.get("provider") or entry.get("provider_slug") or "").strip()
+                model = str(entry.get("model") or entry.get("model_id") or "").strip()
+            elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+                provider = str(entry[0] or "").strip()
+                model = str(entry[1] or "").strip()
+            if not provider or not model:
+                continue
+            pair = (provider, model)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            result.append(pair)
+            if len(result) >= RECENT_MODELS_MAX:
+                break
+        return result
+
+    def _save_recent_models(self, entries: list[tuple[str, str]]) -> None:
+        deduped: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for provider, model in entries:
+            p = str(provider or "").strip()
+            m = str(model or "").strip()
+            if not p or not m or (p, m) in seen:
+                continue
+            seen.add((p, m))
+            deduped.append((p, m))
+            if len(deduped) >= RECENT_MODELS_MAX:
+                break
+
+        path = self._get_recent_models_path()
+        payload = [{"provider": p, "model": m} for p, m in deduped]
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001 — persistence failure must not break /model
+            logger.debug("MAX: failed to persist recent models to %s: %s", path, exc)
+
+    def _record_recent_model(self, provider_slug: str, model_id: str) -> None:
+        p = str(provider_slug or "").strip()
+        m = str(model_id or "").strip()
+        if not p or not m:
+            return
+        current = self._load_recent_models()
+        updated = [(p, m)] + [pair for pair in current if pair != (p, m)]
+        self._save_recent_models(updated)
+
+    def _build_provider_picker_view(
+        self,
+        providers: list,
+        current_model: str,
+        current_provider: str,
+    ) -> tuple[str, list[list[dict[str, str]]]]:
+        """Render text and inline keyboard for the initial /model provider screen."""
+        try:
+            from hermes_cli.providers import get_label
+            provider_label = get_label(current_provider)
+        except Exception:  # noqa: BLE001 — fallback to slug when Core helper is unavailable
+            provider_label = current_provider
+
+        text = (
+            f"⚙ **Model Configuration**\n\n"
+            f"Current: `{current_model or 'unknown'}` ({provider_label})\n\n"
+            f"Select a provider:"
+        )[:MAX_MESSAGE_LENGTH]
+
+        available_by_provider: dict[str, set[str]] = {}
+        for p in providers:
+            slug = str(p.get("slug") or "")
+            if not slug:
+                continue
+            available_by_provider[slug] = {str(m) for m in (p.get("models") or []) if m is not None}
+
+        buttons: list[list[dict[str, str]]] = []
+        for p_slug, m_id in self._load_recent_models():
+            if m_id in available_by_provider.get(p_slug, set()):
+                is_current = (m_id == current_model and p_slug == current_provider)
+                prefix = "✅ " if is_current else "⭐ "
+                buttons.append([{
+                    "type": "callback",
+                    "text": f"{prefix}{m_id}"[:40],
+                    "payload": f"model:pick:{m_id}:{p_slug}",
+                }])
+
+        row: list[dict[str, str]] = []
+        for p in providers[:20]:
+            slug = p.get("slug", "")
+            name = str(p.get("name", slug))[:38]
+            tag = " ✅" if p.get("is_current") else ""
+            row.append({
+                "type": "callback",
+                "text": f"{name}{tag}"[:40],
+                "payload": f"model:provider:{slug}",
+            })
+            if len(row) >= 2:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+
+        buttons.append([{
+            "type": "callback",
+            "text": "🔴 Cancel",
+            "payload": "model:cancel",
+        }])
+        return text, buttons
 
     async def _handle_model_callback(
         self,
@@ -74,11 +216,12 @@ class ModelPickerMixin(MaxBaseMixin):
                 await self._on_model_page_selected(scoped_chat, provider_slug, page)
             return None
 
-        if len(parts) >= 3 and parts[1] == "pick":
-            model_id = parts[2]
-            provider_slug = parts[3] if len(parts) >= 4 else ""
-            if provider_slug:
-                return await self._on_model_picked(scoped_chat, model_id, provider_slug, user_id)
+        if data.startswith("model:pick:"):
+            rest = data[len("model:pick:"):]
+            if ":" in rest:
+                model_id, provider_slug = rest.rsplit(":", 1)
+                if model_id and provider_slug:
+                    return await self._on_model_picked(scoped_chat, model_id, provider_slug, user_id)
 
         if data == "model:back":
             await self._on_model_back(scoped_chat, user_id)
@@ -115,42 +258,7 @@ class ModelPickerMixin(MaxBaseMixin):
         if not owner:
             return SendResult(success=False, error="Model picker requester is unknown")
 
-        try:
-            from hermes_cli.providers import get_label
-        except ImportError:
-            def get_label(slug: str) -> str:
-                return slug
-
-        provider_label = get_label(current_provider)
-        text = (
-            f"⚙ **Model Configuration**\n\n"
-            f"Current: `{current_model or 'unknown'}` ({provider_label})\n\n"
-            f"Select a provider:"
-        )[:MAX_MESSAGE_LENGTH]
-
-        buttons: list[list[dict[str, str]]] = []
-        row: list[dict[str, str]] = []
-        for p in providers[:20]:
-            slug = p.get("slug", "")
-            name = str(p.get("name", slug))[:38]
-            tag = " ✅" if p.get("is_current") else ""
-            btn_text = f"{name}{tag}"[:40]
-            row.append({
-                "type": "callback",
-                "text": btn_text,
-                "payload": f"model:provider:{slug}",
-            })
-            if len(row) >= 2:
-                buttons.append(row)
-                row = []
-        if row:
-            buttons.append(row)
-
-        buttons.append([{
-            "type": "callback",
-            "text": "🔴 Cancel",
-            "payload": "model:cancel",
-        }])
+        text, buttons = self._build_provider_picker_view(providers, current_model, current_provider)
 
         reply_to = (metadata or {}).get("reply_to_message_id") if metadata else None
         result = await self._post_interactive(chat_id, text, buttons, reply_to=reply_to)
@@ -330,6 +438,9 @@ class ModelPickerMixin(MaxBaseMixin):
             result_text = await on_model_selected(chat_id, model_id, provider_slug)
         except Exception as e:  # noqa: BLE001 — adapter must not crash on transport/API errors
             result_text = f"❌ Error switching model: {e}"
+        else:
+            if not str(result_text or "").lstrip().startswith("❌"):
+                self._record_recent_model(provider_slug, model_id)
 
         await self.send(chat_id, result_text)
         if hasattr(self, "_schedule_status_panel_refresh"):
@@ -342,45 +453,11 @@ class ModelPickerMixin(MaxBaseMixin):
         if not state:
             return
 
-        from hermes_cli.providers import get_label as _get_label
-
         providers = state.get("providers", [])
         current_provider = state.get("current_provider", "")
         current_model = state.get("current_model", "")
 
-        try:
-            provider_label = _get_label(current_provider)
-        except Exception:  # noqa: BLE001 — adapter must not crash on transport/API errors
-            provider_label = current_provider
-
-        text = (
-            f"⚙ **Model Configuration**\n\n"
-            f"Current: `{current_model or 'unknown'}` ({provider_label})\n\n"
-            f"Select a provider:"
-        )[:MAX_MESSAGE_LENGTH]
-
-        buttons: list[list[dict[str, str]]] = []
-        row: list[dict[str, str]] = []
-        for p in providers[:20]:
-            slug = p.get("slug", "")
-            name = p.get("name", slug)[:38]
-            tag = " ✅" if p.get("is_current") else ""
-            row.append({
-                "type": "callback",
-                "text": f"{name}{tag}"[:40],
-                "payload": f"model:provider:{slug}",
-            })
-            if len(row) >= 2:
-                buttons.append(row)
-                row = []
-        if row:
-            buttons.append(row)
-
-        buttons.append([{
-            "type": "callback",
-            "text": "🔴 Cancel",
-            "payload": "model:cancel",
-        }])
+        text, buttons = self._build_provider_picker_view(providers, current_model, current_provider)
 
         logger.info("MAX model picker (back): updating %d providers from state, %d button rows", len(providers[:20]), len(buttons))
 

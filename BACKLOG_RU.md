@@ -13,7 +13,6 @@
 
 ## Планируемые улучшения (P2)
 
-- [ ] **RMD-001–004 · P2 — Быстрые недавние модели в `/model`.** Хранить до 4 последних выбранных пар `(provider, model)` в `<HERMES_HOME>/max_recent_models.json` (`0o600`) и показывать их верхним блоком `⭐` для переключения в 1 тап на первом экране `/model`. Контракт: [Micro-Spec](docs/specs/20261216-recent-models-picker_RU.md).
 - [ ] **MST-001–005 · P2 — Интерактивная панель настроек `/maxsettings`.** Доступная только владельцу карточка настроек в чате с редактированием на месте (`PUT /messages`) для `table_as_image`, `table_layout`, `voice_after_text`, `sessions_resume_full_tail` и `sessions_default_all`. Контракт: [Micro-Spec](docs/specs/20261216-max-settings-panel_RU.md).
 - [ ] **SSP-001–003 · P2 — Переключатель скоупа на месте в `/sessions`.** Кнопка `🌐 Все` / `🟣 MAX` рядом с `🔄 Обновить` в `/sessions` для переключения между списком только MAX и всеми платформами на месте без ручного ввода команды. Контракт: [Micro-Spec](docs/specs/20261216-sessions-scope-toggle_RU.md).
 - [ ] **MRG-001–005 · P2 — Опциональная склейка серийных сообщений и альбомов (`MAX_MESSAGE_MERGE_MS`).** Включаемый (`default: 0`, `0..5000 мс`) debounce-буфер для объединения быстрых серий текст+фото от одного пользователя в один `MessageEvent` с обходом команд/clarify и жёсткими лимитами. Контракт: [Micro-Spec](docs/specs/20261216-inbound-message-merger_RU.md).

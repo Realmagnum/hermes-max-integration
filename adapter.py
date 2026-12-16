@@ -911,6 +911,7 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             logger.warning("MAX: invalid MAX_QUIET_HOURS=%r (expected HH:MM-HH:MM); ignoring", self._quiet_hours_raw)
         self._poll_state_path: Path = AUDIO_CACHE_DIR.parent / "max_poll_state.json"
         self._reply_sessions = ReplySessionIndex(AUDIO_CACHE_DIR.parent / "max_reply_sessions.json")
+        self._recent_models_path: Path = AUDIO_CACHE_DIR.parent / "max_recent_models.json"
         self._active_chat_session: dict[str, str] = {}
         self._rate_limiter = OutboundRateLimiter(
             per_chat_rate=_coerce_float(

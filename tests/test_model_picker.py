@@ -647,3 +647,209 @@ class TestModelPickerIsolation:
         a._remember_interaction_owner(session_key="s42", chat_id="chat:777", user_id="42")
         assert a._model_picker_owner("chat:777", None, "s42") == "42"
         assert a._model_picker_owner("chat:777", None, "other") == ""
+
+
+class TestRecentModelsPicker:
+    """RMD-001–004: recent models top quick-pick block in /model."""
+
+    def _make_adapter(self, tmp_path):
+        from gateway.config import PlatformConfig
+        cfg = PlatformConfig(
+            enabled=True,
+            token="test-token",
+            extra={"token": "test-token", "allowed_users": ["42", "99"], "group_policy": "open"},
+        )
+        a = adapter.MaxAdapter(cfg)
+        a._recent_models_path = tmp_path / "max_recent_models.json"
+        a._http_client = AsyncMock()
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"message": {"body": {"mid": "mid-picker"}}}
+        a._http_client.post = AsyncMock(return_value=mock_resp)
+        a._http_client.put = AsyncMock(
+            return_value=MagicMock(status_code=200, json=MagicMock(return_value={"success": True}))
+        )
+        a.send = AsyncMock()
+        a.delete_message = AsyncMock(return_value=MagicMock(success=True))
+        return a
+
+    @staticmethod
+    def _providers():
+        return [
+            {
+                "slug": "openrouter",
+                "name": "OpenRouter",
+                "models": ["gpt-4", "claude-3", "deepseek-r1"],
+                "is_current": True,
+            },
+            {
+                "slug": "deepseek",
+                "name": "DeepSeek",
+                "models": ["deepseek-v3", "deepseek-chat"],
+                "is_current": False,
+            },
+            {
+                "slug": "ollama",
+                "name": "Ollama",
+                "models": ["qwen2.5:7b"],
+                "is_current": False,
+            },
+        ]
+
+    @pytest.mark.asyncio
+    async def test_recent_models_recorded_deduped_capped_and_rendered(self, tmp_path):
+        import json
+
+        a = self._make_adapter(tmp_path)
+        providers = self._providers()
+
+        async def on_selected(chat_id, model_id, provider_slug):
+            return f"Switched to {model_id}"
+
+        picks = [
+            ("openrouter", "gpt-4"),
+            ("deepseek", "deepseek-v3"),
+            ("openrouter", "claude-3"),
+            ("deepseek", "deepseek-chat"),
+            ("ollama", "qwen2.5:7b"),
+            ("deepseek", "deepseek-v3"),  # duplicate promoted to front
+        ]
+        for idx, (prov, mod) in enumerate(picks):
+            a._model_picker_state["user:42"] = _picker_state(
+                provider_msg_id=f"mid-{idx}",
+                model_msg_id=f"mid-m-{idx}",
+                providers=providers,
+                on_model_selected=on_selected,
+            )
+            await a._on_callback(_callback(f"model:pick:{mod}:{prov}", user_id=42, mid=f"mid-m-{idx}"))
+
+        saved = json.loads(a._recent_models_path.read_text(encoding="utf-8"))
+        assert saved == [
+            {"provider": "deepseek", "model": "deepseek-v3"},
+            {"provider": "ollama", "model": "qwen2.5:7b"},
+            {"provider": "deepseek", "model": "deepseek-chat"},
+            {"provider": "openrouter", "model": "claude-3"},
+        ]
+
+        # send_model_picker shows active one with ✅ and others with ⭐ at top (1 per row)
+        await a.send_model_picker(
+            chat_id="user:42",
+            providers=providers,
+            current_model="deepseek-v3",
+            current_provider="deepseek",
+            session_key="s",
+            on_model_selected=on_selected,
+        )
+        body = a._http_client.post.call_args[1]["json"]
+        buttons = body["attachments"][0]["payload"]["buttons"]
+        assert buttons[0] == [{"type": "callback", "text": "✅ deepseek-v3", "payload": "model:pick:deepseek-v3:deepseek"}]
+        assert buttons[1] == [{"type": "callback", "text": "⭐ qwen2.5:7b", "payload": "model:pick:qwen2.5:7b:ollama"}]
+        assert buttons[2] == [{"type": "callback", "text": "⭐ deepseek-chat", "payload": "model:pick:deepseek-chat:deepseek"}]
+        assert buttons[3] == [{"type": "callback", "text": "⭐ claude-3", "payload": "model:pick:claude-3:openrouter"}]
+        # Followed by 2-column provider buttons and Cancel
+        assert [b["payload"] for b in buttons[4]] == ["model:provider:openrouter", "model:provider:deepseek"]
+        assert [b["payload"] for b in buttons[5]] == ["model:provider:ollama"]
+        assert buttons[6] == [{"type": "callback", "text": "🔴 Cancel", "payload": "model:cancel"}]
+
+        # _on_model_back also renders recent block at the top
+        a._model_picker_state["user:42"]["model_msg_id"] = "mid-models"
+        await a._on_callback(_callback("model:back", user_id=42, mid="mid-models"))
+        put_body = a._http_client.put.call_args[1]["json"]
+        back_buttons = put_body["attachments"][0]["payload"]["buttons"]
+        assert back_buttons[:4] == buttons[:4]
+
+    @pytest.mark.asyncio
+    async def test_stale_recent_models_filtered_out(self, tmp_path):
+        import json
+
+        a = self._make_adapter(tmp_path)
+        a._recent_models_path.write_text(
+            json.dumps([
+                {"provider": "removed-provider", "model": "ghost"},
+                {"provider": "openrouter", "model": "deleted-model"},
+                {"provider": "deepseek", "model": "deepseek-v3"},
+            ]),
+            encoding="utf-8",
+        )
+        await a.send_model_picker(
+            chat_id="user:42",
+            providers=self._providers(),
+            current_model="gpt-4",
+            current_provider="openrouter",
+            session_key="s",
+            on_model_selected=AsyncMock(return_value="ok"),
+        )
+        buttons = a._http_client.post.call_args[1]["json"]["attachments"][0]["payload"]["buttons"]
+        recent_rows = [row for row in buttons if row[0]["payload"].startswith("model:pick:")]
+        assert len(recent_rows) == 1
+        assert recent_rows[0][0]["payload"] == "model:pick:deepseek-v3:deepseek"
+
+    @pytest.mark.asyncio
+    async def test_one_tap_pick_from_first_screen_and_owner_safety(self, tmp_path):
+        import json
+
+        a = self._make_adapter(tmp_path)
+        a._recent_models_path.write_text(
+            json.dumps([{"provider": "ollama", "model": "qwen2.5:7b"}]),
+            encoding="utf-8",
+        )
+        calls = []
+
+        async def on_selected(chat_id, model_id, provider_slug):
+            calls.append((chat_id, model_id, provider_slug))
+            return f"Switched to {model_id}"
+
+        await a.send_model_picker(
+            chat_id="chat:777",
+            providers=self._providers(),
+            current_model="gpt-4",
+            current_provider="openrouter",
+            session_key="s",
+            on_model_selected=on_selected,
+            metadata={"user_id": 42},
+        )
+        # Foreign user rejected
+        await a._on_callback(
+            _callback("model:pick:qwen2.5:7b:ollama", user_id=99, mid="mid-picker", chat_id=777)
+        )
+        assert calls == []
+        # Stale message_id rejected
+        await a._on_callback(
+            _callback("model:pick:qwen2.5:7b:ollama", user_id=42, mid="mid-old", chat_id=777)
+        )
+        assert calls == []
+        # Owner with matching message_id succeeds in 1 tap
+        await a._on_callback(
+            _callback("model:pick:qwen2.5:7b:ollama", user_id=42, mid="mid-picker", chat_id=777)
+        )
+        assert calls == [("chat:777", "qwen2.5:7b", "ollama")]
+        assert "chat:777" not in a._model_picker_state
+
+    @pytest.mark.asyncio
+    async def test_corrupt_or_unwritable_recent_models_degrades_gracefully(self, tmp_path, monkeypatch):
+        a = self._make_adapter(tmp_path)
+        a._recent_models_path.write_text("{not valid json", encoding="utf-8")
+
+        async def on_selected(chat_id, model_id, provider_slug):
+            return "ok"
+
+        res = await a.send_model_picker(
+            chat_id="user:42",
+            providers=self._providers(),
+            current_model="gpt-4",
+            current_provider="openrouter",
+            session_key="s",
+            on_model_selected=on_selected,
+        )
+        assert res.success is True
+        buttons = a._http_client.post.call_args[1]["json"]["attachments"][0]["payload"]["buttons"]
+        assert not any(b["payload"].startswith("model:pick:") for row in buttons for b in row)
+
+        # Unwritable filesystem during save never raises
+        def _boom(*args, **kwargs):
+            raise OSError("read-only fs")
+
+        monkeypatch.setattr(type(a._recent_models_path), "write_text", _boom)
+        await a._on_callback(_callback("model:pick:deepseek-v3:deepseek", user_id=42, mid="mid-picker"))
+        a.send.assert_called_once()
+        assert a.send.call_args[0][1] == "ok"
