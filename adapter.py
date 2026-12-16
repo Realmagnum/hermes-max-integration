@@ -854,6 +854,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             os.getenv("MAX_VOICE_AFTER_TEXT") or extra.get("voice_after_text", False), False)
         self._voice_after_text_tasks: set[asyncio.Task] = set()
         self._inbound_voice_at: dict[str, float] = {}
+        self._inbound_voice_mid: dict[str, str] = {}
+        self._inbound_command_at: dict[str, float] = {}
         self._chat_voice_homes: dict[str, str] = {}
         self._inbound_voice_ttl: float = float(os.getenv("MAX_VOICE_INBOUND_TTL", "1800") or 1800)
         # Core is silent in the chat when its auto voice reply fails (log only). Opt in to a short
@@ -2361,7 +2363,13 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         msg_type = self._derive_message_type(text, media_types)
         self._remember_profile_home(scoped_chat_id)
         if msg_type == MessageType.VOICE:
-            self._note_inbound_voice(scoped_chat_id)
+            self._note_inbound_voice(scoped_chat_id, mid)
+        else:
+            self._clear_inbound_voice(scoped_chat_id)
+        if text.lstrip().startswith("/"):
+            self._inbound_command_at[scoped_chat_id] = time.monotonic()
+        else:
+            self._inbound_command_at.pop(scoped_chat_id, None)
 
         source = self.build_source(
             chat_id=scoped_chat_id,
@@ -3482,19 +3490,67 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
                 self._chat_voice_homes.pop(next(iter(self._chat_voice_homes)))
 
     def _voice_after_text_for_chat(self, chat_id: str) -> bool:
-        """Same decision as Core's ``_should_send_voice_reply`` (/voice sets, ``voice.auto_tts``,
-        ``voice_only`` scope); only the order of text and voice differs."""
+        """Same decision as Core's ``_should_send_voice_reply``, except an explicit ``all``:
+        Core voices that mode itself ahead of the text, so the adapter must stay silent and
+        not add a second audio to the same reply. ``off`` never voices, ``voice_only`` follows
+        the inbound-voice scope, and with no per-chat mode the global ``voice.auto_tts_mode``
+        decides (VAT-003). Control-command answers stay text in every mode."""
         if not super()._should_auto_tts_for_chat(chat_id):
             return False
-        if getattr(self, "_auto_tts_mode", "all") == "voice_only":
-            return self._last_inbound_was_voice(chat_id)
-        return True
+        if self._inbound_command_pending(chat_id):
+            return False
+        mode = self._chat_voice_mode(chat_id)
+        if mode is None:
+            if getattr(self, "_auto_tts_mode", "all") == "voice_only":
+                return self._last_inbound_was_voice(chat_id)
+            return True
+        if mode == "off":
+            return False
+        # voice_only and all both arrive here: Core voices `all` text replies itself ahead of
+        # the text and never voices voice-note turns (its dedup assumes the base engine, which
+        # voice-after-text disables) — so the adapter speaks exactly the voice-note turns.
+        return self._last_inbound_was_voice(chat_id)
 
-    def _note_inbound_voice(self, chat_id: str) -> None:
+    def _chat_voice_mode(self, chat_id: str) -> str | None:
+        """The chat's /voice mode from the runner, keyed as Core keys it:
+        ``<profile>:<platform>:<chat_id>`` for a profiled adapter, ``<platform>:<chat_id>``
+        for the default one — a profiled adapter ignores unprefixed rows, as Core's
+        prefix-scoped sync does.
+
+        The adapter's enabled/disabled sets collapse voice_only and all into one set, so the
+        mode that distinguishes them exists only on the runner — without it a voice_only chat
+        under a global ``all`` would voice every reply (VAT-002).
+        """
+        runner = getattr(self._message_handler, "__self__", None)
+        modes = getattr(runner, "_voice_mode", None)
+        if not isinstance(modes, dict):
+            return None
+        base = f"{self.platform.value}:{chat_id}"
+        owner = getattr(self, "_owner_profile", None)
+        mode = modes.get(f"{owner}:{base}") if owner else modes.get(base)
+        return str(mode) if mode is not None else None
+
+    def _note_inbound_voice(self, chat_id: str, mid: str | None = None) -> None:
         self._inbound_voice_at[chat_id] = time.monotonic()
+        if mid:
+            self._inbound_voice_mid[chat_id] = str(mid)
         if len(self._inbound_voice_at) > 1000:
             for stale in sorted(self._inbound_voice_at, key=lambda k: self._inbound_voice_at[k])[:500]:
                 self._inbound_voice_at.pop(stale, None)
+                self._inbound_voice_mid.pop(stale, None)
+
+    def _clear_inbound_voice(self, chat_id: str) -> None:
+        """A typed input closes the voice scope: Core voices the reply of a turn whose own
+        input was a voice note, so a sticky note must not outlive it into text replies
+        (VAT-002)."""
+        self._inbound_voice_at.pop(chat_id, None)
+        self._inbound_voice_mid.pop(chat_id, None)
+
+    def _inbound_command_pending(self, chat_id: str) -> bool:
+        """/voice, /help and friends answer through the same reply lane; control answers
+        stay text in every voice mode (VAT-003)."""
+        seen_at = self._inbound_command_at.get(chat_id)
+        return seen_at is not None and time.monotonic() - seen_at <= 120.0
 
     def _last_inbound_was_voice(self, chat_id: str) -> bool:
         seen_at = self._inbound_voice_at.get(chat_id)
@@ -3502,18 +3558,34 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
     def _schedule_voice_after_text(self, chat_id: str, content: str, reply_to: str | None,
                                    allowed: bool | None = None) -> None:
-        """Voice only the reply itself: it answers a message (reply anchor). Footers, slash-command
-        answers and ledger redeliveries arrive through ``send`` without one and stay text; internal
-        callers pass ``voice_after_text=False`` for prompts that are not the reply."""
+        """Voice the reply itself: an anchored send, or any send while the voice-note scope of
+        this turn is open — the reply lane does not always carry an anchor and the spoken
+        answer to a voice message must not depend on it. The scope is consumed by the first
+        scheduled voice so a trailing footer stays text (VAT-003). Internal callers pass
+        ``voice_after_text=False`` for prompts that are not the reply."""
         if allowed is False:
             return
-        if not (self._voice_after_text and reply_to and self._voice_after_text_for_chat(chat_id)):
+        if content.lstrip().startswith("\U0001f399"):
+            # STT transcript echo (gateway.voice.transcript_echo_short) rides the reply lane as
+            # plain text for verification; it is not the reply and must not consume the voice
+            # scope (VAT-004).
+            return
+        if not (self._voice_after_text and self._voice_after_text_for_chat(chat_id)):
+            return
+        anchor = reply_to or (
+            self._inbound_voice_mid.get(chat_id)
+            if self._last_inbound_was_voice(chat_id)
+            else None
+        )
+        if not anchor:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        task = loop.create_task(self._synthesize_and_send_voice(chat_id, content, reply_to))
+        if self._last_inbound_was_voice(chat_id):
+            self._clear_inbound_voice(chat_id)
+        task = loop.create_task(self._synthesize_and_send_voice(chat_id, content, anchor))
         self._voice_after_text_tasks.add(task)
         task.add_done_callback(self._voice_after_text_tasks.discard)
 
