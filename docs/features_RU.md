@@ -317,6 +317,10 @@ platforms:
 
 Авторизованные владельцы (явный список `MAX_CROSS_SESSION_USERS` или `MAX_ALLOWED_USERS` при `MAX_ALLOW_ALL_USERS=false`; при `MAX_ALLOW_ALL_USERS=true` без явного владельца доступ закрыт) могут вызвать `/maxsettings` для переключения runtime-опций MAX на месте (`PUT /messages`, TTL `900s`, привязка к владельцу и `message_id`) без правки `.env` и перезапуска gateway: `table_image`, `table_layout` (`auto` → `table` → `cards`), `voice_after_text`, `resume_tail` и `sessions_all`.
 
+## Склейка входящих сообщений и альбомов (`MAX_MESSAGE_MERGE_MS`)
+
+Опциональный режим (`0` мс по умолчанию, диапазон `0..5000` мс через `MAX_MESSAGE_MERGE_MS` или `platforms.max.message_merge_ms`): при включении быстрые серии сообщений или фото от одного `(scoped_chat, user_id)` сдвигают debounce-таймер и объединяются в один `MessageEvent` (непустые тексты через `\n`, `media_urls`/`media_types` по порядку, жёсткие лимиты `5` сообщений и `4000` символов). Slash-команды (`/…`) и ответы на активный `clarify` сначала сбрасывают буфер и проходят без задержки; `disconnect()` чисто отменяет ожидающие таймеры.
+
 ## Автономная отправка
 
 `_standalone_send()` — send messages from cron/send_message without core modification.

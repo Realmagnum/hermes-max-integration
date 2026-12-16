@@ -319,6 +319,10 @@ Despite its name, `MAX_CROSS_SESSION=true` also enables the MAX-only button pick
 
 Authorized owners (explicit `MAX_CROSS_SESSION_USERS`, or `MAX_ALLOWED_USERS` when `MAX_ALLOW_ALL_USERS=false`; denied when `MAX_ALLOW_ALL_USERS=true` without an explicit owner) can run `/maxsettings` to toggle MAX runtime options in place (`PUT /messages`, `900s` TTL, bound to owner and `message_id`) without modifying `.env` or restarting the gateway: `table_image`, `table_layout` (`auto` → `table` → `cards`), `voice_after_text`, `resume_tail`, and `sessions_all`.
 
+## Inbound Message & Album Merger (`MAX_MESSAGE_MERGE_MS`)
+
+Opt-in (`0` ms by default, range `0..5000` ms via `MAX_MESSAGE_MERGE_MS` or `platforms.max.message_merge_ms`): when enabled, rapid messages or photo bursts from the same `(scoped_chat, user_id)` reset a debounce timer and coalesce into one `MessageEvent` (`\n`-joined non-empty text, ordered `media_urls`/`media_types`, capped at `5` messages or `4000` combined characters). Slash commands (`/…`) and replies to pending clarify prompts flush any buffered messages first and bypass the merger immediately; `disconnect()` cancels pending timers cleanly.
+
 ## Standalone Sender
 
 `_standalone_send()` — send messages from cron/send_message without core modification.

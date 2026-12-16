@@ -13,7 +13,6 @@ Reviewed 2026-12-13 against `b74e50f`; release `v2.12.0` published (`951eca7`, P
 
 ## Planned improvements (P2)
 
-- [ ] **MRG-001–005 · P2 — Optional inbound message & album merger (`MAX_MESSAGE_MERGE_MS`).** Opt-in (`default: 0`, `0..5000 ms`) debounce coalescing of rapid same-user text/photo bursts into one `MessageEvent` with command/clarify bypass and hard caps. Contract: [Micro-Spec](docs/specs/20261216-inbound-message-merger.md).
 - [ ] **OLY-FOLLOWUP · P2 — Hermes v1.0.0 (Olympus) visual Webapp check.** Remaining item after [OLY-001–006](docs/specs/20261210-hermes-v1-olympus-compat.md) (Desktop v1.0.0 checked and refined in `135ff0e`; `ctx.post_card` and `[PRIVATE]` imports audited 2026-12-11): verify `desktop/plugin.js` in Hermes Webapp if used.
 - [ ] **TBL-FOLLOWUP · P2 — Extended renderer acceptance.** Remaining independent checks for [TBL](docs/specs/20261104-table-renderer-evaluation.md): long-text/file delivery in MAX, mobile zoom readability, resource measurements, and clean-install verification with current Core. Keep Chromium sandbox enabled and MAX streaming disabled.
 - [ ] **OPS-001–010 · P3 (Deferred / Out of core scope) — MAX bot operations.** Contract exists ([20261031-bot-ops-tools.md](docs/specs/20261031-bot-ops-tools.md)). Interesting capability (reading history, listing chats/members, pinning/admin), but it falls outside the core goal of this plugin (MAX transport gateway) and remains blocked on a Core caller-identity and per-chat authorization contract; not planned for the near term.

@@ -2,7 +2,7 @@
 
 [Russian version](20261216-inbound-message-merger_RU.md)
 
-Status: **Planned** (2026-12-16).
+Status: **Implemented** (2026-12-16).
 
 ## Goal
 

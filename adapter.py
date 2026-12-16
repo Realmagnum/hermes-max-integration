@@ -140,6 +140,11 @@ try:  # public by-id lookup; supported minimum Core 0.21.4 only ships the sessio
 except ImportError:  # pragma: no cover — Core < 0.23
     _core_pending_clarify = None  # type: ignore[assignment]
 
+try:
+    from tools.clarify_gateway import has_pending as _core_has_pending_clarify
+except ImportError:  # pragma: no cover — very old Core
+    _core_has_pending_clarify = None  # type: ignore[assignment]
+
 # Core's send router only forwards media to a plugin's standalone sender when the platform
 # declares a StandaloneSendPolicy on `register_platform`. Two things vary by Core version:
 # the policy class may not exist, and `PlatformEntry` may not accept the `standalone_send`
@@ -188,6 +193,7 @@ from .mixins.media_upload import (  # noqa: F401 — re-export (tests use adapte
     _ALLOWED_UPLOAD_HOSTS,
     MediaUploadMixin,
 )
+from .mixins.message_merger import MessageMergerMixin
 from .mixins.models import (
     MODEL_PICKER_TTL_SECONDS,  # noqa: F401 — re-export (tests use adapter.MODEL_PICKER_TTL_SECONDS)
     ModelPickerMixin,
@@ -788,7 +794,7 @@ class _StreamEditState:
 
 # ── MaxAdapter ───────────────────────────────────────────────────────────
 
-class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAuthMixin, WebhookMixin, SessionsMixin, SettingsPanelMixin, ModelPickerMixin, StatusPanelMixin, BasePlatformAdapter):
+class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAuthMixin, WebhookMixin, SessionsMixin, SettingsPanelMixin, ModelPickerMixin, StatusPanelMixin, MessageMergerMixin, BasePlatformAdapter):
     """MAX messenger platform adapter (voice transcription via Hermes core STT)."""
 
     def __init__(self, config: PlatformConfig):
@@ -1012,6 +1018,15 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
 
         self._queue_maxsize = _bounded_int("MAX_QUEUE_MAXSIZE", "queue_maxsize", DEFAULT_QUEUE_MAXSIZE)
         self._max_concurrency = _bounded_int("MAX_MAX_CONCURRENCY", "max_concurrency", DEFAULT_MAX_CONCURRENCY)
+        self._message_merge_ms: int = _coerce_int(
+            os.getenv("MAX_MESSAGE_MERGE_MS")
+            if "MAX_MESSAGE_MERGE_MS" in os.environ
+            else extra.get("message_merge_ms", 0),
+            0,
+            minimum=0,
+            maximum=5000,
+        )
+        self._init_message_merger()
         self._overload_policy = str(
             os.getenv("MAX_OVERLOAD_POLICY") or extra.get("overload_policy", OVERLOAD_DROP_OLDEST)
         ).strip().lower()
@@ -1616,6 +1631,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
     async def disconnect(self) -> None:
         """Shut down the adapter (idempotent, tolerates partial-init state)."""
         self._running = False
+        if hasattr(self, "_cancel_merge_buffers"):
+            self._cancel_merge_buffers()
         self._stop_status_panel_loop()
         if getattr(self, "_reply_sessions", None) is not None:
             self._reply_sessions.flush()
@@ -1648,7 +1665,30 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if callback is not None:
             callback(ok)
 
+    @staticmethod
+    def _get_core_pending_clarify(clarify_id: str) -> bool | None:
+        if _core_pending_clarify is None:
+            return None
+        return _core_pending_clarify(clarify_id) is not None
+
+    @staticmethod
+    def _has_core_pending_clarify(session_key: str) -> bool:
+        if _core_has_pending_clarify is None:
+            return False
+        return bool(_core_has_pending_clarify(session_key))
+
     def _enqueue_event(
+        self,
+        event: MessageEvent,
+        *,
+        on_complete: Callable[[bool], None] | None = None,
+    ) -> bool:
+        """Route inbound event through optional debounce merger before queuing."""
+        if int(getattr(self, "_message_merge_ms", 0) or 0) <= 0:
+            return self._enqueue_event_direct(event, on_complete=on_complete)
+        return self._merge_or_enqueue(event, on_complete=on_complete)
+
+    def _enqueue_event_direct(
         self,
         event: MessageEvent,
         *,
@@ -4233,6 +4273,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
         if choice_idx == "other":
             mark_awaiting_text(clarify_id)
             self._clarify_state.pop(clarify_id, None)
+            if hasattr(self, "_clarify_awaiting_text"):
+                self._clarify_awaiting_text[(chat_id or f"user:{user_id}", str(user_id))] = clarify_id
             return None
         if not choice_idx.isdigit() or int(choice_idx) >= len(choices):
             return None
@@ -4369,7 +4411,8 @@ def _env_enablement() -> dict | None:
                           ("sessions_default_all", "MAX_SESSIONS_DEFAULT_ALL"),
                           ("sessions_resume_full_tail", "MAX_SESSIONS_RESUME_FULL_TAIL"),
                           ("disable_link_preview", "MAX_DISABLE_LINK_PREVIEW"),
-                          ("table_csv_min_rows", "MAX_TABLE_CSV_MIN_ROWS")):
+                          ("table_csv_min_rows", "MAX_TABLE_CSV_MIN_ROWS"),
+                          ("message_merge_ms", "MAX_MESSAGE_MERGE_MS")):
         if env_name in os.environ:
             extra[key] = os.environ[env_name]
 
@@ -4428,6 +4471,7 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
         "status_panel_interval": "MAX_STATUS_PANEL_INTERVAL",
         "status_panel_dm_mode": "MAX_STATUS_PANEL_DM_MODE",
         "status_panel_auto_create": "MAX_STATUS_PANEL_AUTO_CREATE",
+        "message_merge_ms": "MAX_MESSAGE_MERGE_MS",
     }
 
     list_keys = {

@@ -402,5 +402,10 @@ class ButtonsMixin(MaxBaseMixin):
             return result
         else:
             # Open-ended — just send the question as plain text (not "the reply": no voice)
-            return await self.send(chat_id, question, reply_to=reply_to, metadata=metadata,
-                                   voice_after_text=False)
+            result = await self.send(
+                chat_id, question, reply_to=reply_to, metadata=metadata, voice_after_text=False,
+            )
+            if result.success and hasattr(self, "_clarify_awaiting_text"):
+                owner = self._resolve_interaction_owner(session_key, chat_id, metadata)
+                self._clarify_awaiting_text[(str(chat_id), str(owner))] = clarify_id
+            return result

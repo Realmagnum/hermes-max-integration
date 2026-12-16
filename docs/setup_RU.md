@@ -4,7 +4,7 @@
 
 Минимальный поддерживаемый Core: **>=0.21.4**. Минимальный поддерживаемый Python: **>=3.12** (проверено на Python 3.12 с minimum Core 0.21.4 и Python 3.14 с current Core; Python 3.11 не поддерживается). Точный релизный fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` использует Python 3.12: этот релиз требует Python >=3.11,<3.14. Более поздние baseline/current исходники используют Python 3.14. Изолированный кандидат с минимальным Core прошёл свою полную тестовую suite и проверку совместимости зависимостей 2026-10-13; датированные результаты и ограничения сохранены в [evidence приёмки каталога](specs/20261013-catalog-review-137501_RU.md).
 
-Версия плагина определяется в `plugin.yaml`. Текущая suite собирает **1766 тестов**; `python scripts/check-doc-claims.py` проверяет это число. Collection не означает прохождение тестов и не обновляет историческое evidence кандидатов.
+Версия плагина определяется в `plugin.yaml`. Текущая suite собирает **1773 тестов**; `python scripts/check-doc-claims.py` проверяет это число. Collection не означает прохождение тестов и не обновляет историческое evidence кандидатов.
 
 Ответы агента MAX только с MEDIA markers получают первое имя файла через публичный output hook Core до доставки. Прямая отправка вложений также использует имя файла либо `File`, если имя недоступно; авторские подписи сохраняются. См. [контракты подписей](specs/20261013-media-caption_RU.md). Прямой `hermes send -t max "MEDIA:/path/report.pdf"` и отправка из cron работают напрямую через `StandaloneSendPolicy` на актуальном Core; сопровождающий текст (`report.pdf MEDIA:/path/report.pdf`) требуется только на минимальном Core `0.21.4` без `StandaloneSendPolicy`.
 
@@ -80,6 +80,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_VOICE_AFTER_TEXT` | ❌ | `false` | Сначала отправить текст ответа, а автоозвучку синтезировать и доставить фоном |
 | `MAX_VOICE_INBOUND_TTL` | ❌ | `1800` | Сколько секунд помнить входящее голосовое для режима `voice_only` |
 | `MAX_VOICE_FAILURE_NOTICE` | ❌ | `false` | Отправлять короткое уведомление в чат при сбое фонового синтеза или загрузки голоса |
+| `MAX_MESSAGE_MERGE_MS` | ❌ | `0` | Окно debounce в мс (`0..5000`, `0` = выкл.) для склейки быстрых серий сообщений и фото от одного пользователя |
 
 ## Внутренние константы
 
@@ -142,6 +143,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `inbound_media_timeout` | `MAX_INBOUND_MEDIA_TIMEOUT` | Таймаут загрузки входящего медиа |
 | `inbound_media_concurrency` | `MAX_INBOUND_MEDIA_CONCURRENCY` | Параллелизм загрузки входящего медиа |
 | `voice_after_text` | `MAX_VOICE_AFTER_TEXT` | Отправлять текст ответа до фонового синтеза голоса |
+| `message_merge_ms` | `MAX_MESSAGE_MERGE_MS` | Окно debounce в мс (`0..5000`, по умолчанию `0` = выкл.) для склейки серийных сообщений и альбомов |
 
 Параметрам `platforms.max.media_ready_attempts` и `platforms.max.media_ready_timeout` соответствуют переменные `MAX_MEDIA_READY_*` из таблицы. Значения из переменных окружения имеют приоритет. При некорректном значении или значении ниже минимума применяется значение по умолчанию. Значения выше максимума ограничиваются верхней границей.
 

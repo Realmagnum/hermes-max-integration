@@ -115,3 +115,7 @@ messaging.fieldCopy.MAX_RATE_PER_CHAT.placeholder: "2.0"
 messaging.fieldCopy.MAX_RATE_GLOBAL.label: "Глобальный лимит отправки (сообщ/с)"
 messaging.fieldCopy.MAX_RATE_GLOBAL.help: "Максимум исходящих сообщений в секунду по всем чатам (0 = выключено, по умолчанию 30.0)."
 messaging.fieldCopy.MAX_RATE_GLOBAL.placeholder: "30.0"
+
+messaging.fieldCopy.MAX_MESSAGE_MERGE_MS.label: "Окно склейки входящих сообщений (мс)"
+messaging.fieldCopy.MAX_MESSAGE_MERGE_MS.help: "Задержка debounce в мс (0–5000, по умолчанию 0 = выкл.) для объединения быстрых серий сообщений и фото от одного пользователя."
+messaging.fieldCopy.MAX_MESSAGE_MERGE_MS.placeholder: "0"

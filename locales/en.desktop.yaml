@@ -115,3 +115,7 @@ messaging.fieldCopy.MAX_RATE_PER_CHAT.placeholder: "2.0"
 messaging.fieldCopy.MAX_RATE_GLOBAL.label: "Global rate limit (msg/s)"
 messaging.fieldCopy.MAX_RATE_GLOBAL.help: "Maximum outbound messages per second across all chats (0 = disabled, default 30.0)."
 messaging.fieldCopy.MAX_RATE_GLOBAL.placeholder: "30.0"
+
+messaging.fieldCopy.MAX_MESSAGE_MERGE_MS.label: "Inbound message merge window (ms)"
+messaging.fieldCopy.MAX_MESSAGE_MERGE_MS.help: "Debounce window in ms (0–5000, default 0 = off) to coalesce rapid same-user messages and photo bursts."
+messaging.fieldCopy.MAX_MESSAGE_MERGE_MS.placeholder: "0"

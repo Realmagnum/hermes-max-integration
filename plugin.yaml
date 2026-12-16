@@ -131,6 +131,9 @@ optional_env:
   - name: MAX_RATE_GLOBAL
     description: "Global outbound rate limit across all chats in messages/sec (default: 30.0, 0 = disabled)"
     prompt: "Global rate limit (msg/sec)"
+  - name: MAX_MESSAGE_MERGE_MS
+    description: "Debounce window in ms (0–5000, default: 0 = disabled) to coalesce rapid same-user messages/photos into one turn"
+    prompt: "Inbound message merge window in ms (0 = off)"
 
 # Typed settings schema for `hermes plugins config max-platform` (Hermes v1.0.0+).
 config_schema:
@@ -234,3 +237,8 @@ config_schema:
     default: 30.0
     required: false
     description: "Global outbound rate limit across all chats in messages/sec (0 = disabled)"
+  message_merge_ms:
+    type: int
+    default: 0
+    required: false
+    description: "Debounce window in ms (0-5000, 0 = disabled) to merge rapid same-user messages/albums"

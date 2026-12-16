@@ -4,7 +4,7 @@ See [group access and ID discovery](group-access.md) for trusted/mixed groups an
 
 Minimum supported Core: **>=0.21.4**. Minimum supported Python: **>=3.12** (verified on Python 3.12 with minimum Core 0.21.4 and Python 3.14 with current Core; Python 3.11 is not supported). The exact released fixture `d337b736aa1e8ebecfab043842d13e4a2d2f48a3` uses Python 3.12 because that release requires Python >=3.11,<3.14. Later baseline/current fixtures use Python 3.14. The isolated minimum-Core candidate passed its full suite and dependency compatibility checks on 2026-10-13; the dated results and limits are recorded in [catalog acceptance evidence](specs/20261013-catalog-review-137501.md).
 
-The current suite collects **1766 tests**; `python scripts/check-doc-claims.py` verifies this count. Collection is not a test pass and does not refresh historical candidate evidence.
+The current suite collects **1773 tests**; `python scripts/check-doc-claims.py` verifies this count. Collection is not a test pass and does not refresh historical candidate evidence.
 
 MAX agent replies containing only MEDIA markers receive the first filename through the public Core output hook before delivery. Direct attachment sends also use a filename, or `File` when unavailable; authored captions are preserved. See [caption contracts](specs/20261013-media-caption.md). Direct `hermes send -t max "MEDIA:/path/report.pdf"` and cron delivery work out of the box via `StandaloneSendPolicy` on current Core; only legacy Core `0.21.4` without `StandaloneSendPolicy` still requires accompanying text (`report.pdf MEDIA:/path/report.pdf`).
 
@@ -80,6 +80,7 @@ Expect `handler=plugin`, `reason=owner_picker_ready`, `dispatch_matches_policy=t
 | `MAX_VOICE_AFTER_TEXT` | ❌ | `false` | Send reply text first and synthesize/deliver auto-voice in the background |
 | `MAX_VOICE_INBOUND_TTL` | ❌ | `1800` | Seconds to remember an inbound voice message for `voice_only` auto-TTS scope |
 | `MAX_VOICE_FAILURE_NOTICE` | ❌ | `false` | Send a short plain chat notice when background voice synthesis or upload fails |
+| `MAX_MESSAGE_MERGE_MS` | ❌ | `0` | Inbound debounce window in ms (`0..5000`, `0` = off) to coalesce rapid same-user messages/photos into one turn |
 
 ## Internal Constants
 
@@ -142,6 +143,7 @@ YAML keys are promoted to adapter `extra`; environment values take precedence.
 | `inbound_media_timeout` | `MAX_INBOUND_MEDIA_TIMEOUT` | Inbound-media download timeout |
 | `inbound_media_concurrency` | `MAX_INBOUND_MEDIA_CONCURRENCY` | Inbound-media download concurrency |
 | `voice_after_text` | `MAX_VOICE_AFTER_TEXT` | Send reply text before background voice synthesis |
+| `message_merge_ms` | `MAX_MESSAGE_MERGE_MS` | Debounce window in ms (`0..5000`, default `0` = off) for inbound message/album coalescing |
 
 `platforms.max.media_ready_attempts` and `platforms.max.media_ready_timeout`
 map to the corresponding `MAX_MEDIA_READY_*` variables above. Environment takes
