@@ -2,7 +2,7 @@
 
 [Russian version](BACKLOG_RU.md)
 
-Reviewed 2026-12-13 against `b74e50f`; release `v2.12.0` published (`951eca7`, PR [#168171](https://github.com/NousResearch/hermes-agent/pull/168171) opened for Hermes catalog); next-cycle specs (`A26-001–004`, `SQH-001–003`, `RLIM-001–003`, `MTC-001–003`, `RPLY-001–003`) implemented and moved to [CHANGELOG.md](CHANGELOG.md) and [docs/specs/](docs/specs/).
+Reviewed 2026-12-16 against `937a0e4`; release `v2.12.0` published (`951eca7`, PR [#168171](https://github.com/NousResearch/hermes-agent/pull/168171) opened for Hermes catalog); next-cycle specs (`A26-001–004`, `SQH-001–003`, `RLIM-001–003`, `MTC-001–003`, `RPLY-001–003`, `SP-001–005`) implemented and moved to [CHANGELOG.md](CHANGELOG.md) and [docs/specs/](docs/specs/).
 
 ## Pre-release checklist for v2.12.0
 
@@ -18,6 +18,7 @@ Reviewed 2026-12-13 against `b74e50f`; release `v2.12.0` published (`951eca7`, P
 - [ ] **OPS-001–010 · P3 (Deferred / Out of core scope) — MAX bot operations.** Contract exists ([20261031-bot-ops-tools.md](docs/specs/20261031-bot-ops-tools.md)). Interesting capability (reading history, listing chats/members, pinning/admin), but it falls outside the core goal of this plugin (MAX transport gateway) and remains blocked on a Core caller-identity and per-chat authorization contract; not planned for the near term.
 - [ ] **PR #5 decision · P2 — MAX-provided voice transcription priority.** Decide whether to merge, adapt, or close open GitHub PR #5 (`feat: prefer MAX-provided transcription for voice/audio attachments`).
 - [ ] **AUD-LIVE · P2 — Post-audit live MAX acceptance.** On an approved test bot, confirm group admin/panel behavior (`MAX_GROUP_ADMIN_USERS`), approval acknowledgement via `POST /answers` in dialog and group, webhook telemetry authorization through the reverse proxy, and a real WAV/FLAC upload. Local automated evidence and remaining cross-OS/CI gates are recorded in [audit remediation](docs/specs/20261215-audit-remediation.md).
+- [ ] **SP-LIVE · P2 — Live MAX status panel acceptance.** Verify on an approved test bot: live `PUT /chats/{chatId}/pin` in a group chat, `PUT /messages` editing on older panel messages, and live `panel:*` / `choice:*` button callbacks in both DM and group chats ([status panel spec](docs/specs/20261213-status-panel.md)).
 
 ## Future / larger subprojects (P3)
 
