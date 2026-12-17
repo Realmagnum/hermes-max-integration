@@ -2384,6 +2384,8 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             self._clear_inbound_voice(scoped_chat_id)
         if text.lstrip().startswith("/"):
             self._inbound_command_at[scoped_chat_id] = time.monotonic()
+            while len(self._inbound_command_at) > 1000:
+                self._inbound_command_at.pop(next(iter(self._inbound_command_at)))
         else:
             self._inbound_command_at.pop(scoped_chat_id, None)
 
@@ -3645,19 +3647,23 @@ class MaxAdapter(MediaUploadMixin, TableRendererMixin, ButtonsMixin, CallbackAut
             # would have used inside the turn.
             home = self._chat_voice_homes.get(chat_id)
             home_token = None
+            reset_hermes_home_override = None
             if home:
-                from hermes_constants import (
-                    get_hermes_home_override,
-                    reset_hermes_home_override,
-                    set_hermes_home_override,
-                )
-                if get_hermes_home_override() != home:
-                    home_token = set_hermes_home_override(home)
+                try:
+                    from hermes_constants import (
+                        get_hermes_home_override,
+                        reset_hermes_home_override,
+                        set_hermes_home_override,
+                    )
+                    if get_hermes_home_override() != home:
+                        home_token = set_hermes_home_override(home)
+                except ImportError:
+                    pass
             try:
                 audio_path = build_auto_tts_output_path(self.platform)
                 raw = await asyncio.to_thread(text_to_speech_tool, text=tts_text, output_path=audio_path)
             finally:
-                if home_token is not None:
+                if home_token is not None and reset_hermes_home_override is not None:
                     reset_hermes_home_override(home_token)
             result = json.loads(raw)
             if not result.get("success"):
