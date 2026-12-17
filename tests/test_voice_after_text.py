@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -396,3 +397,244 @@ async def test_failure_notice_distinguishes_tts_from_upload(make_adapter, monkey
     assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
     await _settle(a)
     assert max_api.json_body(max_api.calls("POST", "/messages")[-1])["text"] == "⚠️ Не получилось отправить сгенерированный голосовой ответ."
+
+
+async def test_vat_001_synthesis_runs_under_captured_profile_home(make_adapter, monkeypatch, tmp_path):
+    """Outside the turn the tts tool resolves the process-default config; the task
+    must re-bind the profile home captured while Core's probe was in scope."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    home = str(tmp_path / "profile-alex")
+    (tmp_path / "profile-alex").mkdir()
+
+    class _Scope:
+        def home(self):
+            return home
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: _Scope())
+    assert a._should_auto_tts_for_chat("chat:-100") is False  # Core's probe captures
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: None)  # the turn is over
+
+    from hermes_constants import get_hermes_home_override
+
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls, identity=get_hermes_home_override)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+
+    assert len(calls) == 1
+    assert calls[0]["identity"] == home  # the tool saw the chat's profile home
+
+
+async def test_vat_001_without_capture_keeps_process_config(make_adapter, monkeypatch):
+    """No probe happened (flag off earlier, restart, redelivery): behavior is unchanged."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: None)
+
+    from hermes_constants import get_hermes_home_override
+
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls, identity=get_hermes_home_override)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+
+    assert len(calls) == 1
+    assert calls[0]["identity"] is None
+
+
+async def test_vat_001_nonexistent_home_is_never_bound(make_adapter, monkeypatch, tmp_path):
+    """A scope value that is not an existing directory must not poison the override."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+
+    class _Scope:
+        def home(self):
+            return str(tmp_path / "ghost")
+
+    monkeypatch.setattr("hermes_scope.current_scope", lambda: _Scope())
+    a._should_auto_tts_for_chat("chat:-100")
+    assert a._chat_voice_homes == {}
+
+
+async def test_vat_002_per_chat_off_silences_even_with_default_on(make_adapter, monkeypatch):
+    """The runner's off row is authoritative even when the adapter's sets missed it
+    (a missed sync): the default alone must not voice an off chat."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._auto_tts_enabled_chats.add("chat:-100")  # stale enable
+    _bind_runner(a, {"max:chat:-100": "off"})
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert calls == []
+    a._note_inbound_voice("chat:-100")
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert calls == []
+
+
+class _Runner:
+    """Duck-type of the GatewayRunner pieces the voice decision reads (``_voice_mode``)."""
+
+    def __init__(self, modes: dict[str, str]):
+        self._voice_mode = modes
+
+    def _handle_message(self, event):  # bound below; only __self__ matters
+        pass
+
+
+def _bind_runner(a, modes: dict[str, str]) -> None:
+    a._message_handler = _Runner(modes)._handle_message
+
+
+async def test_vat_002_per_chat_voice_only_beats_global_all(make_adapter, monkeypatch):
+    """A chat turned voice_only by /voice must stay text on typed input even when the owner
+    profile's global ``voice.auto_tts_mode`` is ``all`` — the per-chat mode is the runner's."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._auto_tts_mode = "all"
+    _bind_runner(a, {"max:chat:-100": "voice_only"})
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert calls == []
+
+    a._note_inbound_voice("chat:-100")  # this turn's own input is a voice note
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert len(calls) == 1
+
+
+async def test_vat_002_typed_input_closes_the_voice_scope(make_adapter, monkeypatch):
+    """Core voices the reply of the turn whose input was voice: after a typed input in the
+    same chat the sticky note must not voice the next reply inside the TTL."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._auto_tts_mode = "voice_only"
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    a._note_inbound_voice("chat:-100")
+    a._clear_inbound_voice("chat:-100")  # what the ingress does for a text message
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert calls == []
+
+
+async def test_vat_003_per_chat_all_leaves_voice_to_core(make_adapter, monkeypatch):
+    """Mode ``all`` is spoken by Core itself ahead of the text; a second synthesis after
+    the text would deliver the same reply twice, so the adapter stays out of it."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._auto_tts_mode = "voice_only"
+    _bind_runner(a, {"max:chat:-100": "all"})
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert calls == []
+
+
+async def test_vat_003_command_answer_stays_text_in_every_mode(make_adapter, monkeypatch):
+    """The reply lane also carries /voice and /help confirmations; while a slash command
+    was the chat's last input nothing gets voiced, and the flag neither survives its
+    window nor a following normal message."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._auto_tts_mode = "all"
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    a._inbound_command_at["chat:-100"] = time.monotonic()
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert calls == []
+
+    a._inbound_command_at["chat:-100"] = time.monotonic() - 121
+    assert (await a.send("chat:-100", REPLY, reply_to=ANCHOR)).success
+    await _settle(a)
+    assert len(calls) == 1
+
+
+async def test_vat_003_voice_scope_voices_unanchored_send_once(make_adapter, monkeypatch):
+    """The spoken answer to a voice note must not depend on the reply anchor (the lane
+    often delivers without one), and the scope is consumed by that first voice so the
+    trailing footer stays text."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._auto_tts_mode = "voice_only"
+    _bind_runner(a, {"max:chat:-100": "voice_only"})
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    a._note_inbound_voice("chat:-100", "m.voice-note")
+    assert (await a.send("chat:-100", REPLY)).success
+    await _settle(a)
+    assert len(calls) == 1
+    assert (await a.send("chat:-100", "footer line")).success
+    await _settle(a)
+    assert len(calls) == 1
+
+
+async def test_vat_003_all_mode_voice_note_turn_gets_voice(make_adapter, monkeypatch):
+    """Core voices `all` text replies itself and skips voice-note turns, assuming the base
+    engine voice-after-text disables — the adapter must speak exactly those turns."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    _bind_runner(a, {"max:chat:-100": "all"})
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    a._note_inbound_voice("chat:-100", "m.voice-note")
+    assert (await a.send("chat:-100", REPLY)).success
+    await _settle(a)
+    assert len(calls) == 1
+
+
+async def test_vat_004_transcript_echo_is_never_voiced_and_keeps_the_scope(make_adapter, monkeypatch):
+    """The 🎙️ transcript echo rides the reply lane right after a voice note; it must not be
+    spoken and must not consume the scope the reply's voice depends on."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._auto_tts_mode = "voice_only"
+    a._upload_send = AsyncMock(return_value=SendResult(success=True))
+    calls: list[dict] = []
+    _tts_ok(monkeypatch, calls)
+
+    a._note_inbound_voice("chat:-100", "m.voice-note")
+    assert (await a.send("chat:-100", '🎙️ "Проверка ответа на аудио."')).success
+    await _settle(a)
+    assert calls == []
+
+    assert (await a.send("chat:-100", REPLY)).success
+    await _settle(a)
+    assert len(calls) == 1
+
+
+async def test_vat_002_mode_key_respects_owner_profile_namespace(make_adapter, monkeypatch):
+    """A profiled adapter reads only the profiled row; the other bot's row in the same chat
+    must not decide its voice."""
+    a = make_adapter(extra={"voice_after_text": True})
+    _voice_on(a)
+    a._owner_profile = "alex"
+    a._auto_tts_mode = "all"
+    _bind_runner(a, {"max:chat:-100": "voice_only"})  # the default bot's row
+    assert a._chat_voice_mode("chat:-100") is None
+    _bind_runner(a, {"alex:max:chat:-100": "voice_only"})
+    assert a._chat_voice_mode("chat:-100") == "voice_only"

@@ -287,7 +287,9 @@ def test_reload_without_policy_api_omits_register_keyword(monkeypatch):
     reloaded = importlib.reload(adapter)
     try:
         assert reloaded._STANDALONE_POLICY_SUPPORTED is False
-        assert reloaded._PLATFORM_ENTRY_EXTRA == {}
+        # VOX-001: `opus_voice` is probed independently, so the dict may carry it even
+        # when the standalone-policy API is absent; only that keyword must be missing.
+        assert "standalone_send" not in reloaded._PLATFORM_ENTRY_EXTRA
         assert reloaded.StandaloneSendPolicy is None
     finally:
         monkeypatch.undo()
