@@ -410,9 +410,12 @@ async def test_vat_001_synthesis_runs_under_captured_profile_home(make_adapter, 
     class _Scope:
         def home(self):
             return home
-    monkeypatch.setattr("hermes_scope.current_scope", lambda: _Scope())
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "hermes_scope", types.SimpleNamespace(current_scope=lambda: _Scope()))
     assert a._should_auto_tts_for_chat("chat:-100") is False  # Core's probe captures
-    monkeypatch.setattr("hermes_scope.current_scope", lambda: None)  # the turn is over
+    monkeypatch.setitem(sys.modules, "hermes_scope", types.SimpleNamespace(current_scope=lambda: None))  # the turn is over
 
     from hermes_constants import get_hermes_home_override
 
@@ -430,8 +433,11 @@ async def test_vat_001_synthesis_runs_under_captured_profile_home(make_adapter, 
 async def test_vat_001_without_capture_keeps_process_config(make_adapter, monkeypatch):
     """No probe happened (flag off earlier, restart, redelivery): behavior is unchanged."""
     a = make_adapter(extra={"voice_after_text": True})
+    import sys
+    import types
+
     _voice_on(a)
-    monkeypatch.setattr("hermes_scope.current_scope", lambda: None)
+    monkeypatch.setitem(sys.modules, "hermes_scope", types.SimpleNamespace(current_scope=lambda: None))
 
     from hermes_constants import get_hermes_home_override
 
@@ -455,7 +461,10 @@ async def test_vat_001_nonexistent_home_is_never_bound(make_adapter, monkeypatch
         def home(self):
             return str(tmp_path / "ghost")
 
-    monkeypatch.setattr("hermes_scope.current_scope", lambda: _Scope())
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "hermes_scope", types.SimpleNamespace(current_scope=lambda: _Scope()))
     a._should_auto_tts_for_chat("chat:-100")
     assert a._chat_voice_homes == {}
 
