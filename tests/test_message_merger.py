@@ -170,13 +170,20 @@ class TestMessageMergerBehavior:
         batch = a._message_queue.get_nowait()
         assert batch.text == "msg-0\nmsg-1\nmsg-2\nmsg-3\nmsg-4"
 
-        # 4000-char cap flushes immediately
-        a._enqueue_event(_event(a, "a" * 2500, mid="c1"))
+        # 4000-char cap: exactly 4000 combined chars flushes immediately
+        a._enqueue_event(_event(a, "a" * 2000, mid="c1"))
         assert a._message_queue.qsize() == 0
-        a._enqueue_event(_event(a, "b" * 1500, mid="c2"))
+        a._enqueue_event(_event(a, "b" * 1999, mid="c2"))
         assert a._message_queue.qsize() == 1
-        char_batch = a._message_queue.get_nowait()
-        assert len(char_batch.text) == 4001
+        assert len(a._message_queue.get_nowait().text) == 4000
+
+        # A message that would overflow the cap flushes the buffered batch first
+        a._enqueue_event(_event(a, "c" * 3000, mid="o1"))
+        a._enqueue_event(_event(a, "d" * 1500, mid="o2"))
+        assert a._message_queue.qsize() == 1
+        assert a._message_queue.get_nowait().text == "c" * 3000
+        assert len(a._merge_buffers) == 1  # "d" * 1500 still debouncing
+        a._cancel_merge_buffers()
 
         # Pending buffer cancelled cleanly by disconnect()
         cancelled_cb: list[bool] = []

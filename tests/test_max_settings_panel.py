@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 from gateway.config import PlatformConfig
 
@@ -192,9 +191,6 @@ class TestMaxSettingsTogglesAndSecurity:
         assert len(del_calls) == 1 and max_api.params(del_calls[0])["message_id"] == "mid-1"
 
         # Double failure (both PUT and POST fail) preserves attribute and old interaction
-        def _fail_post(request):
-            return httpx.Response(500, json={"error": "down"})
-
         max_api.route("POST", "/messages", status=500, json_body={"error": "down"})
         await a._on_callback(_cb_update(f"maxcfg:{iid2}:voice_after_text", user_id=42, mid="mid-2"))
         assert a._voice_after_text is True  # rolled back

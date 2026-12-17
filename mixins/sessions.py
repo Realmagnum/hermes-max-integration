@@ -301,6 +301,9 @@ class SessionsMixin(MaxBaseMixin):
                 return None
         elif action not in {"refresh", "scope", "cancel"} or len(parts) != 3:
             return None
+        if action == "scope" and pending.get("search"):
+            # SSP-001: search stays cross-platform; a crafted scope tap is rejected fail-closed.
+            return None
         record, _reason = self._consume_interaction(
             "session", interaction_id,
             user_id=user_id, chat_id=scoped_chat, message_id=message_id,

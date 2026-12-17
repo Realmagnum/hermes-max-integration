@@ -328,3 +328,12 @@ async def test_ssp_003_scope_toggle_rejects_foreign_and_stale():
     assert await a._handle_session_callback(f"session:{iid}:scope", "42", "user:42", "stale-mid") is None
     a._edit_interactive.assert_not_awaited()
     assert a._session_picker_state[iid] is record
+
+    # Crafted scope tap on a search card is rejected and keeps the card usable
+    a._query_sessions = lambda *args, **kwargs: pytest.fail("scope on search must not query")
+    search_rec = await a._post_session_picker(
+        "user:42", "42", [{"id": "s1", "source": "cli"}], "needle", include_all=True,
+    )
+    sid = next(k for k, v in a._session_picker_state.items() if v is search_rec)
+    assert await a._handle_session_callback(f"session:{sid}:scope", "42", "user:42", "picker-1") is None
+    assert a._session_picker_state[sid] is search_rec

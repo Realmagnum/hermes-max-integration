@@ -156,6 +156,15 @@ class MessageMergerMixin(MaxBaseMixin):
             return self._enqueue_event_direct(event, on_complete=on_complete)
 
         buf = self._merge_buffers.get(key)
+        if buf is not None and buf["events"]:
+            # MRG-003: never grow a batch past the char cap; flush what is buffered first
+            # so the merged text stays <= 4000 unless a single message is already longer.
+            prospective = [e.text for e in buf["events"] if getattr(e, "text", None)]
+            if getattr(event, "text", None):
+                prospective.append(event.text)
+            if sum(len(t) for t in prospective) + max(0, len(prospective) - 1) > MESSAGE_MERGE_MAX_CHARS:
+                self._flush_merge_buffer(key)
+                buf = None
         if buf is None:
             buf = {"events": [], "callbacks": [], "timer": None}
             self._merge_buffers[key] = buf
@@ -176,6 +185,8 @@ class MessageMergerMixin(MaxBaseMixin):
         return True
 
     def _cancel_merge_buffers(self) -> None:
+        if not hasattr(self, "_merge_buffers"):  # partially initialised adapter
+            return
         for key in list(self._merge_buffers):
             buf = self._merge_buffers.pop(key, None)
             if not buf:
@@ -186,4 +197,4 @@ class MessageMergerMixin(MaxBaseMixin):
             for cb in buf.get("callbacks") or []:
                 if cb is not None:
                     cb(False)
-        self._clarify_awaiting_text.clear()
+        getattr(self, "_clarify_awaiting_text", {}).clear()
