@@ -22,7 +22,7 @@
 
 ## Будущие крупные подпроекты (P3)
 
-- [ ] **MTS-001–008 · P3 — Тестовый стенд развертывания MAX.** Изолированный локальный симулятор MAX API и периодическая проверка чистой установки upstream Core + плагина. Контракт: [Micro-Spec](docs/specs/20261020-max-deployment-test-stand_RU.md); план: [план .hermes](.hermes/plans/2026-10-20_172722-max-deployment-test-stand.md).
+- [ ] **MTS-001 / MTS-008 · P3 — Прогон чистой установки стенда на изолированном Linux-хосте и расписание.** Loopback-only симулятор, граница HTTP-транспорта, smoke-раннер, fake LLM и `test-stand/run_clean_install.sh` реализованы и проверены в режиме `adapter` (`tests/test_max_simulator.py`, `tests/test_test_stand_routing.py`, `tests/test_stand_smoke.py`). Осталось: выполнить `run_clean_install.sh` на одноразовой Linux VM/LXC против актуального upstream Core и включить периодическое расписание после выделения раннера. Контракт: [Micro-Spec](docs/specs/20261020-max-deployment-test-stand_RU.md).
 
 ## Закрытие задачи
 

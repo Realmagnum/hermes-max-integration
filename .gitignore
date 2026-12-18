@@ -10,3 +10,4 @@ dist/
 .DS_Store
 .hermes-tmp.*/
 .temp/
+test-stand/reports/

@@ -22,7 +22,7 @@ Reviewed 2026-12-16 against `937a0e4`; release `v2.12.0` published (`951eca7`, P
 
 ## Future / larger subprojects (P3)
 
-- [ ] **MTS-001–008 · P3 — MAX deployment test stand.** Build an isolated local MAX API simulator and periodic clean-install smoke runner for upstream Core + plugin. Contract: [Micro-Spec](docs/specs/20261020-max-deployment-test-stand.md); plan: [.hermes plan](.hermes/plans/2026-10-20_172722-max-deployment-test-stand.md).
+- [ ] **MTS-001 / MTS-008 · P3 — Run test stand clean-install on isolated Linux host & configure schedule.** The loopback-only simulator, transport boundary, smoke runner, fake LLM, and `test-stand/run_clean_install.sh` are implemented and verified in `adapter` mode (`tests/test_max_simulator.py`, `tests/test_test_stand_routing.py`, `tests/test_stand_smoke.py`). Remaining: run `run_clean_install.sh` once on a disposable Linux VM/LXC against current upstream Core and enable a scheduled workflow/cron once a runner is provisioned. Contract: [Micro-Spec](docs/specs/20261020-max-deployment-test-stand.md).
 
 ## Closing a task
 
