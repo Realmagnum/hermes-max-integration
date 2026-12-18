@@ -148,10 +148,11 @@ class TestMessageMergerBehavior:
         assert a._merge_buffers == {}
 
     @pytest.mark.asyncio
-    async def test_pending_clarify_flushes_and_bypasses(self):
+    async def test_pending_clarify_flushes_and_bypasses(self, monkeypatch):
         a = _make_adapter({"message_merge_ms": 500})
         a._http_client = AsyncMock()
         a.send = AsyncMock(return_value=adapter.SendResult(success=True, message_id="clar-msg"))
+        monkeypatch.setattr(a, "_get_core_pending_clarify", lambda cid: cid == "clar-1")
 
         await a.send_clarify("user:42", "Where?", None, "clar-1", "sess-1")
         a._enqueue_event(_event(a, "my answer", mid="m1"))
