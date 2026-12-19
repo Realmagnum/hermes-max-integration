@@ -62,7 +62,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `MAX_STATUS_PANEL` | ❌ | `true` | Включить закрепляемую/якорную панель статуса сессии с кнопками управления для каждого чата |
 | `MAX_STATUS_PANEL_INTERVAL` | ❌ | `60` | Интервал фонового обновления активных панелей в секундах (`0` = только событийно, `10..86400`) |
 | `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Режим панели в личных чатах (где MAX API не поддерживает pin): `anchor`, `repost` или `off` |
-| `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Автоматически создавать панель при первой активности в чате, когда `MAX_STATUS_PANEL=true` |
+| `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Автоматически создавать панель при первой активности в личном чате, когда `MAX_STATUS_PANEL=true`; групповые карточки автоматически не создаются — нужен явный `/panel on` |
 | `MAX_DEDUP_TTL` | ❌ | `300` | TTL дедупликации входящих событий в секундах |
 | `MAX_DEDUP_MAX` | ❌ | `5000` | Максимальное число ключей дедупликации |
 | `MAX_QUEUE_MAXSIZE` | ❌ | `1000` | Максимальный размер очереди входящих событий |
@@ -130,7 +130,7 @@ python scripts/check-session-routing.py --user-id OWNER_MAX_USER_ID --load-profi
 | `status_panel` | `MAX_STATUS_PANEL` | Включить панель статуса сессии с кнопками для каждого чата |
 | `status_panel_interval` | `MAX_STATUS_PANEL_INTERVAL` | Интервал фонового обновления в секундах (`0` = событийно) |
 | `status_panel_dm_mode` | `MAX_STATUS_PANEL_DM_MODE` | Режим панели в DM (`anchor` / `repost` / `off`) |
-| `status_panel_auto_create` | `MAX_STATUS_PANEL_AUTO_CREATE` | Автосоздание панели при первой активности в чате |
+| `status_panel_auto_create` | `MAX_STATUS_PANEL_AUTO_CREATE` | Автосоздание панели при первой активности в DM (в группах нужен `/panel on`) |
 | `media_ready_attempts` | `MAX_MEDIA_READY_ATTEMPTS` | Число попыток при неготовом вложении (по умолчанию 8, максимум 12) |
 | `media_ready_timeout` | `MAX_MEDIA_READY_TIMEOUT` | Общий бюджет ожидания вложения в секундах (по умолчанию 90, максимум 300) |
 | `dedup_ttl` | `MAX_DEDUP_TTL` | TTL дедупликации входящих событий |

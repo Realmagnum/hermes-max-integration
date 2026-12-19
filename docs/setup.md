@@ -62,7 +62,7 @@ Expect `handler=plugin`, `reason=owner_picker_ready`, `dispatch_matches_policy=t
 | `MAX_STATUS_PANEL` | ❌ | `true` | Enable per-chat pinned/anchored session status panel with quick-action buttons |
 | `MAX_STATUS_PANEL_INTERVAL` | ❌ | `60` | Periodic refresh interval in seconds for active status panels (`0` = event-only, `10..86400`) |
 | `MAX_STATUS_PANEL_DM_MODE` | ❌ | `anchor` | Status panel mode in DM chats where MAX API has no pin: `anchor`, `repost`, or `off` |
-| `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Automatically create the status panel on first chat activity when `MAX_STATUS_PANEL=true` |
+| `MAX_STATUS_PANEL_AUTO_CREATE` | ❌ | `true` | Automatically create the status panel on first DM activity when `MAX_STATUS_PANEL=true`; group cards are never auto-created and need an explicit `/panel on` |
 | `MAX_DEDUP_TTL` | ❌ | `300` | Incoming-event deduplication TTL in seconds |
 | `MAX_DEDUP_MAX` | ❌ | `5000` | Maximum number of deduplication keys |
 | `MAX_QUEUE_MAXSIZE` | ❌ | `1000` | Maximum incoming-event queue size |
@@ -130,7 +130,7 @@ YAML keys are promoted to adapter `extra`; environment values take precedence.
 | `status_panel` | `MAX_STATUS_PANEL` | Enable per-chat session status panel with quick-action buttons |
 | `status_panel_interval` | `MAX_STATUS_PANEL_INTERVAL` | Periodic refresh interval in seconds (`0` = event-only) |
 | `status_panel_dm_mode` | `MAX_STATUS_PANEL_DM_MODE` | DM panel mode (`anchor` / `repost` / `off`) |
-| `status_panel_auto_create` | `MAX_STATUS_PANEL_AUTO_CREATE` | Auto-create panel on first chat activity |
+| `status_panel_auto_create` | `MAX_STATUS_PANEL_AUTO_CREATE` | Auto-create panel on first DM activity (group cards require `/panel on`) |
 | `media_ready_attempts` | `MAX_MEDIA_READY_ATTEMPTS` | Maximum attachment-not-ready send attempts (default 8, cap 12) |
 | `media_ready_timeout` | `MAX_MEDIA_READY_TIMEOUT` | Overall attachment-readiness budget in seconds (default 90, cap 300) |
 | `dedup_ttl` | `MAX_DEDUP_TTL` | Incoming-event deduplication TTL |
