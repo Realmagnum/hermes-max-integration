@@ -178,17 +178,27 @@ class TestStatusPanelLifecycle:
     @pytest.mark.asyncio
     async def test_group_panel_creates_pins_and_persists(self, tmp_path, monkeypatch):
         a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
-        ok = await a.ensure_status_panel("chat:-100")
+        # Real group snapshots carry no per-member session facts (is_group=True).
+        a._collect_status_panel_snapshot.return_value.update({
+            "is_group": True,
+            "session_id": "",
+            "title": "",
+            "context_used": 0,
+            "context_total": 0,
+            "message_count": 0,
+        })
+        ok = await a.ensure_status_panel("chat:-100", explicit=True)
         assert ok is True
 
         # Posted interactive card with 5 buttons
         assert a._http_client.post.await_count == 1
         post_json = a._http_client.post.await_args.kwargs["json"]
-        assert "sess1234" in post_json["text"]
+        assert "**Чат** · группа" in post_json["text"]
+        assert "Сессия" not in post_json["text"]
+        assert "Контекст" not in post_json["text"]
         assert "claude-sonnet-4" in post_json["text"]
         assert "medium" in post_json["text"]
         assert "manual" in post_json["text"]
-        assert "32%" in post_json["text"]
         buttons = post_json["attachments"][0]["payload"]["buttons"]
         payloads = [btn["payload"] for row in buttons for btn in row]
         assert payloads == [
@@ -233,7 +243,7 @@ class TestStatusPanelLifecycle:
         pin_resp.status_code = 403
         a._http_client.put = AsyncMock(return_value=pin_resp)
 
-        ok = await a.ensure_status_panel("chat:-200")
+        ok = await a.ensure_status_panel("chat:-200", explicit=True)
         assert ok is True
         assert a._status_panels["chat:-200"]["message_id"] == "mid-panel-1"
         assert a._status_panels["chat:-200"]["pinned"] is False
@@ -282,14 +292,14 @@ class TestStatusPanelLifecycle:
 
         a._http_client.post = AsyncMock(side_effect=_post_side_effect)
         assert await a.ensure_status_panel("user:42") is True
-        assert await a.ensure_status_panel("chat:-555") is True
+        assert await a.ensure_status_panel("chat:-555", explicit=True) is True
         assert a._status_panels["user:42"]["message_id"] == "mid-dm"
         assert a._status_panels["chat:-555"]["message_id"] == "mid-grp"
 
     @pytest.mark.asyncio
     async def test_failed_edit_recreates_panel(self, tmp_path, monkeypatch):
         a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
-        await a.ensure_status_panel("chat:-300")
+        await a.ensure_status_panel("chat:-300", explicit=True)
         assert a._status_panels["chat:-300"]["message_id"] == "mid-panel-1"
 
         # Simulate deleted message on edit -> recreate -> pin new message
@@ -346,7 +356,7 @@ class TestStatusPanelCallbacksAndCommands:
     @pytest.mark.asyncio
     async def test_approval_picker_is_separate_and_owner_bound(self, tmp_path, monkeypatch):
         a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
-        await a.ensure_status_panel("chat:-777")
+        await a.ensure_status_panel("chat:-777", explicit=True)
 
         picker_resp = MagicMock()
         picker_resp.status_code = 200
@@ -399,11 +409,22 @@ class TestStatusPanelCallbacksAndCommands:
     @pytest.mark.asyncio
     async def test_panel_command_on_off_repin_and_bot_commands(self, tmp_path, monkeypatch):
         a = _make_adapter(tmp_path, extra={"status_panel": False}, monkeypatch=monkeypatch)
+        a.send = AsyncMock()
 
-        # /panel on explicitly enables panel for this chat
+        # /panel on explicitly enables panel for this chat and answers visibly
         await a._handle_panel_command("/panel on", "user:42", "42")
         assert a._status_panels["user:42"]["enabled"] is True
         assert a._status_panels["user:42"]["message_id"] == "mid-panel-1"
+        a.send.assert_awaited_once_with(
+            "user:42", "🔄 Панель статуса обновлена.", voice_after_text=False
+        )
+
+        # /panel refresh also confirms (editing a MAX message is silent)
+        a.send.reset_mock()
+        await a._handle_panel_command("/panel", "user:42", "42")
+        a.send.assert_awaited_once_with(
+            "user:42", "🔄 Панель статуса обновлена.", voice_after_text=False
+        )
 
         # /panel off disables and deletes panel
         await a._handle_panel_command("/panel off", "user:42", "42")
@@ -417,6 +438,53 @@ class TestStatusPanelCallbacksAndCommands:
         assert await a._set_bot_commands() is True
         cmds = a._http_client.patch.await_args.kwargs["json"]["commands"]
         assert any(c["name"] == "panel" for c in cmds)
+
+    @pytest.mark.asyncio
+    async def test_group_panel_is_not_auto_created_and_on_command_replies(self, tmp_path, monkeypatch):
+        a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
+        a.send = AsyncMock()
+        a._collect_status_panel_snapshot.return_value.update({
+            "is_group": True,
+            "session_id": "",
+            "title": "",
+            "context_used": 0,
+            "context_total": 0,
+            "message_count": 0,
+        })
+
+        # Group cards never appear implicitly (no session facts to show)
+        assert a._status_panel_allowed_for_chat("chat:-900") is False
+        assert await a.ensure_status_panel("chat:-900") is False
+        assert a._http_client.post.await_count == 0
+        a._schedule_status_panel_refresh("chat:-900")
+        assert a._status_panel_refresh_tasks == {}
+
+        # Explicit /panel on posts the chat card and confirms visibly
+        await a._handle_panel_command("/panel on", "chat:-900", "42")
+        assert a._http_client.post.await_count == 1
+        text = a._http_client.post.await_args.kwargs["json"]["text"]
+        assert "**Чат** · группа" in text
+        assert "Контекст" not in text
+        a.send.assert_awaited_once_with(
+            "chat:-900",
+            "🔄 Панель статуса обновлена (сообщение закреплено в чате).",
+            voice_after_text=False,
+        )
+
+        # Once enabled, the group card keeps refreshing normally
+        assert a._status_panel_allowed_for_chat("chat:-900") is True
+
+        # Without a successful pin the confirmation does not claim pinning
+        a.send.reset_mock()
+        pin_resp = MagicMock()
+        pin_resp.status_code = 403
+        a._http_client.put = AsyncMock(return_value=pin_resp)
+        await a._handle_panel_command("/panel on", "chat:-901", "42")
+        a.send.assert_awaited_once_with(
+            "chat:-901",
+            "🔄 Панель статуса обновлена (сообщение в чате, без закрепления).",
+            voice_after_text=False,
+        )
 
     @pytest.mark.asyncio
     async def test_repost_preserves_old_panel_when_post_fails(self, tmp_path, monkeypatch):
@@ -455,7 +523,7 @@ class TestStatusPanelCallbacksAndCommands:
         a = _make_adapter(tmp_path, monkeypatch=monkeypatch)
         a._cross_session_users = {"99"}
         a.send = AsyncMock()
-        await a.ensure_status_panel("chat:100")
+        await a.ensure_status_panel("chat:100", explicit=True)
 
         await a._handle_panel_command("/panel off", "chat:100", "99")
         assert a._status_panels["chat:100"]["enabled"] is True
@@ -711,6 +779,7 @@ class TestStatusPanelCoreIntegration:
             "title": "Private task", "total_tokens": 9999, "message_count": 12,
         })
         snap = adapter.MaxAdapter._collect_status_panel_snapshot(a, "chat:-100")
+        assert snap["is_group"] is True
         assert snap["session_id"] == ""
         assert snap["title"] == ""
         assert snap["status"] == "idle"
@@ -719,3 +788,10 @@ class TestStatusPanelCoreIntegration:
         assert snap["message_count"] == 0
         assert snap["yolo"] is False
         a._read_session_db_row.assert_not_called()
+
+        # Group card renders as a chat panel without placeholder session/context rows
+        text, _buttons, _hash = adapter.MaxAdapter._render_status_panel(a, snap)
+        assert "**Чат** · группа" in text
+        assert "new" not in text
+        assert "Контекст" not in text
+        assert "Сессия" not in text

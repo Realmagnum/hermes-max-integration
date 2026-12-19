@@ -297,7 +297,9 @@ class StatusPanelMixin(MaxBaseMixin):
         Group panels are shared by every participant, so they never read a
         member's session entry or database row: only profile-level model and
         approval settings are shown, without titles, session IDs or token
-        counters.
+        counters. The snapshot carries ``is_group`` so rendering labels the
+        card as a chat panel and drops the per-member context line instead of
+        showing permanent zeros.
         """
         cfg = self._read_gateway_config_dict()
         is_group = not scoped_chat.startswith("user:")
@@ -386,6 +388,7 @@ class StatusPanelMixin(MaxBaseMixin):
                 logger.debug("[max:panel] pending approval lookup failed: %s", exc)
 
         return {
+            "is_group": is_group,
             "session_id": session_id,
             "title": title,
             "status": "running" if is_running else "idle",
@@ -413,7 +416,12 @@ class StatusPanelMixin(MaxBaseMixin):
         sid = str(snapshot.get("session_id") or "")
         sid_short = sid[:8] if sid else "new"
         title = _clean_panel_text(snapshot.get("title") or "", 44)
-        header = f"📌 **Сессия** · `{sid_short}`" + (f" — _{title}_" if title else "")
+        is_group = bool(snapshot.get("is_group"))
+        if is_group:
+            # Group cards carry no per-member session facts; never show `new`.
+            header = "📌 **Чат** · группа"
+        else:
+            header = f"📌 **Сессия** · `{sid_short}`" + (f" — _{title}_" if title else "")
 
         status = str(snapshot.get("status") or "idle")
         status_line = "⚙️ Статус: `running`" if status == "running" else "🟢 Статус: `idle`"
@@ -433,7 +441,10 @@ class StatusPanelMixin(MaxBaseMixin):
         ctx_used = int(snapshot.get("context_used") or 0)
         ctx_total = int(snapshot.get("context_total") or 0)
         msg_count = int(snapshot.get("message_count") or 0)
-        if ctx_total > 0:
+        if is_group:
+            # No per-member context counters exist for a shared group card.
+            ctx_line = ""
+        elif ctx_total > 0:
             bar, pct = _context_bar(ctx_used, ctx_total)
             ctx_line = (
                 f"📊 Контекст: `{bar} {pct}%` "
@@ -450,8 +461,9 @@ class StatusPanelMixin(MaxBaseMixin):
             model_line,
             reasoning_line,
             approval_line,
-            ctx_line,
         ]
+        if ctx_line:
+            semantic_lines.append(ctx_line)
         buttons: list[list[dict[str, str]]] = [
             [
                 {"type": "callback", "text": "🔄 Обновить", "payload": "panel:refresh"},
@@ -522,6 +534,11 @@ class StatusPanelMixin(MaxBaseMixin):
             return False
         if explicit:
             return True
+        if not is_dm:
+            # Group cards are shared by every participant and show no session
+            # data, so they are never auto-created: only `/panel on` (explicit)
+            # posts one. An already-enabled entry keeps refreshing.
+            return entry is not None and entry.get("enabled") is True
         if entry is not None and entry.get("enabled") is True:
             return True
         return bool(getattr(self, "_status_panel_enabled", True) and getattr(self, "_status_panel_auto_create", True))
@@ -1038,12 +1055,33 @@ class StatusPanelMixin(MaxBaseMixin):
             ok = await self.ensure_status_panel(scoped_chat, force=True, repin=True, explicit=True)
             if not ok:
                 await self.send(scoped_chat, "⚠️ Не удалось пересоздать панель статуса.", voice_after_text=False)
+                return
+            pinned = bool((self._status_panels.get(scoped_chat) or {}).get("pinned"))
+            await self.send(
+                scoped_chat,
+                "📌 Панель статуса закреплена заново." if pinned
+                else "📌 Панель статуса пересоздана (закрепить не удалось).",
+                voice_after_text=False,
+            )
             return
 
         if sub in {"on", "refresh"}:
             ok = await self.ensure_status_panel(scoped_chat, force=True, explicit=True)
             if not ok:
                 await self.send(scoped_chat, "⚠️ Не удалось обновить панель статуса.", voice_after_text=False)
+                return
+            entry = self._status_panels.get(scoped_chat) or {}
+            if scoped_chat.startswith("chat:"):
+                reply = (
+                    "🔄 Панель статуса обновлена (сообщение закреплено в чате)."
+                    if entry.get("pinned")
+                    else "🔄 Панель статуса обновлена (сообщение в чате, без закрепления)."
+                )
+            else:
+                reply = "🔄 Панель статуса обновлена."
+            # Editing a MAX message emits no notification, so an explicit
+            # `/panel` needs a visible reply or it looks like a no-op.
+            await self.send(scoped_chat, reply, voice_after_text=False)
             return
 
         await self.send(
