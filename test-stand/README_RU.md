@@ -68,6 +68,9 @@ bash test-stand/run_clean_install.sh --core-ref v1.0.0 --report-dir ./reports
 - `MTS-006` — `POST`/`PUT /messages`, двухэтапная загрузка (проверка SHA-256, отсутствие утечки `Authorization` на CDN) и отклонение `https://evil.example.com/upload` продакшен-SSRF защитой
 - `MTS-007` — инъекция ошибок (`401` на `/me`, восстановление после `429` на `/updates`, `500` и HTTP 200 `success: false` на `/messages`)
 - `MTS-008` — очищенные от секретов JSON/Markdown отчёты с SHA плагина/Core и ненулевой код выхода при сбое
+- `MTS-009` — групповой allowlist, защита `MAX_GROUP_ADMIN_USERS` и exec approval через `POST /answers` (wire-двойник `GRP-LIVE-01` / `AUD-LIVE`)
+- `MTS-010` — авторизация телеметрии webhook (`/metrics`, `/health?metrics=1`) и загрузка голоса WAV→Ogg/Opus (wire-двойник `AUD-LIVE`)
+- `MTS-011` — закрепление панели статуса `PUT /chats/{id}/pin`, редактирование `PUT /messages` и callback `panel:refresh` (wire-двойник `SP-LIVE`)
 
 ## Расписание
 

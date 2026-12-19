@@ -23,7 +23,10 @@ def test_stand_smoke_passes_and_writes_redacted_reports(tmp_path):
     assert report["ok"] is True
     assert report["schema"] == "hermes-max-test-stand/v1"
     ids = [c["id"] for c in report["checks"]]
-    assert ids == ["MTS-002", "MTS-003", "MTS-004", "MTS-005", "MTS-006", "MTS-007"]
+    assert ids == [
+        "MTS-002", "MTS-003", "MTS-004", "MTS-005", "MTS-006", "MTS-007",
+        "MTS-009", "MTS-010", "MTS-011",
+    ]
     assert all(c["status"] == "pass" for c in report["checks"])
     # No generated secrets leaked into reports
     raw_json = json_out.read_text(encoding="utf-8")

@@ -68,6 +68,9 @@ All control endpoints require the `X-Stand-Key` header and are only exposed on l
 - `MTS-006` — `POST`/`PUT /messages`, two-step upload (SHA-256 verified, no `Authorization` leak to CDN), and rejection of `https://evil.example.com/upload` by production SSRF guard
 - `MTS-007` — fault injection (`401` on `/me`, `429` recovery on `/updates`, `500` and HTTP 200 `success: false` on `/messages`)
 - `MTS-008` — redacted JSON/Markdown reports with plugin/Core SHAs and nonzero failure exit code
+- `MTS-009` — group allowlist, `MAX_GROUP_ADMIN_USERS` guard, and exec approval `POST /answers` (`GRP-LIVE-01` / `AUD-LIVE` wire twin)
+- `MTS-010` — webhook telemetry auth (`/metrics`, `/health?metrics=1`) and WAV→Ogg/Opus voice upload (`AUD-LIVE` wire twin)
+- `MTS-011` — status panel `PUT /chats/{id}/pin`, in-place `PUT /messages`, and `panel:refresh` callback (`SP-LIVE` wire twin)
 
 ## Scheduling
 

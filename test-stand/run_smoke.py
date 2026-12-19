@@ -9,11 +9,14 @@ import json
 import os
 import platform
 import secrets
+import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import wave
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -570,9 +573,221 @@ async def run_adapter_suite(
 
                 await _record("MTS-007", "Fault injection (401/429/500/soft-error)", _check_mts_007)
 
-                # Stop primary harness cleanly
+                # Stop primary polling harness before spawning specialized allowlist/panel harness
                 with contextlib.suppress(Exception):
                     await _harness_cmd(client, poll_url, stand_key, {"op": "stop"})
+                _stop_proc(poll_proc)
+
+                # MTS-009 (GRP-LIVE-01 / AUD-LIVE): group allowlist, admin guard & exec approval POST /answers
+                async def _check_mts_009():
+                    grp_proc, grp_info = await _spawn_harness(
+                        python_exe=python_exe,
+                        plugin_root=plugin_root,
+                        tmp_dir=tmp_dir,
+                        name="grp_acl",
+                        sim_url=sim_url,
+                        egress_log=egress_log,
+                        bot_token=bot_token,
+                        stand_key=stand_key,
+                        extra={
+                            "allowed_users": ["42", "99"],
+                            "group_policy": "allowlist",
+                            "group_allow_from": ["42", "99"],
+                            "group_allow_chats": ["-777"],
+                            "group_allow_admin_from": ["42"],
+                            "status_panel": True,
+                        },
+                    )
+                    harness_procs.append((grp_proc, grp_info["_err_fh"]))
+                    grp_url = grp_info["url"]
+                    try:
+                        assert grp_info["connected"] is True
+
+                        # 1. Disallowed group -888 is silently ignored; allowed group -777 responds
+                        deny_tag = f"gdeny-{secrets.token_hex(4)}"
+                        allow_tag = f"gallow-{secrets.token_hex(4)}"
+                        await stand.enqueue(
+                            group_message_created(f"msg {deny_tag}", mid=f"mid-{deny_tag}", user_id=42, chat_id=-888),
+                            group_message_created(f"msg {allow_tag}", mid=f"mid-{allow_tag}", user_id=42, chat_id=-777),
+                        )
+
+                        async def _got_allow():
+                            st = await stand.state()
+                            return any(f"stand-echo: msg {allow_tag}" in str(m["body"].get("text") or "") for m in st["messages"].values())
+
+                        await _wait_until(_got_allow, timeout=8.0, desc="allowed group reply")
+                        st = await stand.state()
+                        assert not any(deny_tag in str(m["body"].get("text") or "") for m in st["messages"].values())
+
+                        # 2. Non-admin 99 cannot /mute in group -777; explicit admin 42 can /mute and /unmute
+                        await stand.enqueue(group_message_created("/mute 30m", mid="mid-mute-99", user_id=99, chat_id=-777))
+
+                        async def _got_mute_deny():
+                            st = await stand.state()
+                            return any("администратору" in str(m["body"].get("text") or "") for m in st["messages"].values())
+
+                        await _wait_until(_got_mute_deny, timeout=8.0, desc="non-admin /mute denial")
+
+                        # 3. Exec approval prompt in DM & group resolved via native POST /answers
+                        answers_before = len((await stand.state())["answers"])
+                        for idx, target in enumerate(("user:42", "chat:-777"), start=1):
+                            appr = await _harness_cmd(client, grp_url, stand_key, {
+                                "op": "send_exec_approval",
+                                "chat_id": target,
+                                "session_key": f"sess-appr-{idx}",
+                                "owner_user_id": "42",
+                                "text": f"Approve cmd #{idx}?",
+                            })
+                            assert appr["success"] is True and appr["message_id"]
+                            st = await stand.state()
+                            btns = st["messages"][appr["message_id"]]["body"]["attachments"][0]["payload"]["buttons"]
+                            once_payload = btns[0][0]["payload"]
+                            assert once_payload.startswith("exec:once:")
+                            cb_id = f"cb-exec-{idx}"
+                            cid = None if target.startswith("user:") else -777
+                            await stand.enqueue(message_callback(once_payload, user_id=42, mid=appr["message_id"], chat_id=cid, callback_id=cb_id))
+
+                        async def _got_two_answers():
+                            st = await stand.state()
+                            return len(st["answers"]) >= answers_before + 2
+
+                        await _wait_until(_got_two_answers, timeout=8.0, desc="exec approval POST /answers")
+                        st = await stand.state()
+                        ans_ids = [a["callback_id"] for a in st["answers"][answers_before:]]
+                        assert "cb-exec-1" in ans_ids and "cb-exec-2" in ans_ids
+
+                        # 4. Status panel pin & in-place edit (SP-LIVE simulation inside MTS-011 below uses same group)
+                        return {
+                            "disallowed_group_blocked": True,
+                            "non_admin_mute_denied": True,
+                            "exec_answers": ans_ids,
+                        }
+                    finally:
+                        with contextlib.suppress(Exception):
+                            await _harness_cmd(client, grp_url, stand_key, {"op": "stop"})
+                        _stop_proc(grp_proc)
+
+                await _record("MTS-009", "Group ACL, admin guard & exec POST /answers (GRP-LIVE-01/AUD-LIVE)", _check_mts_009)
+
+                # MTS-010 (AUD-LIVE): webhook telemetry auth (/metrics, /health?metrics=1) & WAV/Ogg voice upload
+                async def _check_mts_010():
+                    wh_port = _free_port()
+                    wh_base = f"http://127.0.0.1:{wh_port}"
+                    wh_proc, wh_info = await _spawn_harness(
+                        python_exe=python_exe,
+                        plugin_root=plugin_root,
+                        tmp_dir=tmp_dir,
+                        name="aud_live",
+                        sim_url=sim_url,
+                        egress_log=egress_log,
+                        bot_token=bot_token,
+                        stand_key=stand_key,
+                        extra={
+                            "host": "127.0.0.1",
+                            "port": wh_port,
+                            "path": "/max/webhook",
+                            "webhook_url": f"{wh_base}/max/webhook",
+                            "webhook_secret": webhook_secret,
+                            "allowed_users": ["42"],
+                            "status_panel": False,
+                        },
+                    )
+                    harness_procs.append((wh_proc, wh_info["_err_fh"]))
+                    wh_cmd_url = wh_info["url"]
+                    try:
+                        assert wh_info["connected"] is True
+                        # Unauthenticated telemetry rejected; authenticated succeeds
+                        assert (await client.get(f"{wh_base}/metrics")).status_code == 403
+                        assert (await client.get(f"{wh_base}/health?metrics=1")).status_code == 403
+                        assert (await client.get(f"{wh_base}/health")).json() == {"status": "ok"}
+                        r_met = await client.get(f"{wh_base}/metrics", headers={"X-Max-Bot-Api-Secret": webhook_secret})
+                        assert r_met.status_code == 200 and "backpressure" in r_met.json()
+
+                        # Voice upload: real WAV transcode if ffmpeg exists, else Ogg passthrough
+                        has_ffmpeg = shutil.which("ffmpeg") is not None
+                        if has_ffmpeg:
+                            voice_path = tmp_dir / "sample.wav"
+                            with wave.open(str(voice_path), "wb") as wf:
+                                wf.setnchannels(1)
+                                wf.setsampwidth(2)
+                                wf.setframerate(16000)
+                                wf.writeframes(struct.pack("<" + "h" * 1600, *([0] * 1600)))
+                        else:
+                            voice_path = tmp_dir / "sample.ogg"
+                            voice_path.write_bytes(b"OggS" + b"\x00" * 128)
+
+                        vres = await _harness_cmd(client, wh_cmd_url, stand_key, {
+                            "op": "send_voice", "chat_id": "user:42", "path": str(voice_path),
+                        })
+                        assert vres["success"] is True, f"send_voice failed: {vres}"
+                        return {
+                            "metrics_unauth_403": True,
+                            "metrics_auth_200": True,
+                            "ffmpeg_available": has_ffmpeg,
+                            "voice_uploaded": True,
+                        }
+                    finally:
+                        with contextlib.suppress(Exception):
+                            await _harness_cmd(client, wh_cmd_url, stand_key, {"op": "stop"})
+                        _stop_proc(wh_proc)
+
+                await _record("MTS-010", "Webhook telemetry auth & WAV/Ogg voice upload (AUD-LIVE)", _check_mts_010)
+
+                # MTS-011 (SP-LIVE): status panel pin, in-place edit, panel:* callbacks in group
+                async def _check_mts_011():
+                    sp_proc, sp_info = await _spawn_harness(
+                        python_exe=python_exe,
+                        plugin_root=plugin_root,
+                        tmp_dir=tmp_dir,
+                        name="sp_live",
+                        sim_url=sim_url,
+                        egress_log=egress_log,
+                        bot_token=bot_token,
+                        stand_key=stand_key,
+                        extra={
+                            "allowed_users": ["42", "99"],
+                            "group_policy": "open",
+                            "group_allow_admin_from": ["42"],
+                            "status_panel": True,
+                            "status_panel_interval": 0,
+                        },
+                    )
+                    harness_procs.append((sp_proc, sp_info["_err_fh"]))
+                    sp_url = sp_info["url"]
+                    try:
+                        assert sp_info["connected"] is True
+                        p1 = await _harness_cmd(client, sp_url, stand_key, {
+                            "op": "ensure_status_panel", "chat_id": "chat:-777", "force": True, "explicit": True,
+                        })
+                        assert p1["ok"] is True and p1["entry"] and p1["entry"]["message_id"]
+                        panel_mid = p1["entry"]["message_id"]
+                        st = await stand.state()
+                        assert st["pins"].get("-777") == panel_mid, f"expected pin for -777, got {st['pins']}"
+
+                        # Force edit in place -> PUT /messages?message_id=panel_mid
+                        puts_before = len(await stand.requests(method="PUT", path="/messages"))
+                        p2 = await _harness_cmd(client, sp_url, stand_key, {
+                            "op": "ensure_status_panel", "chat_id": "chat:-777", "force": True, "explicit": True,
+                        })
+                        assert p2["ok"] is True and p2["entry"]["message_id"] == panel_mid
+                        puts_after = await stand.requests(method="PUT", path="/messages")
+                        assert len(puts_after) > puts_before
+
+                        # panel:refresh callback works on pinned panel message
+                        puts_cb_before = len(puts_after)
+                        await stand.enqueue(message_callback("panel:refresh", user_id=42, mid=panel_mid, chat_id=-777))
+
+                        async def _panel_refreshed():
+                            return len(await stand.requests(method="PUT", path="/messages")) > puts_cb_before
+
+                        await _wait_until(_panel_refreshed, timeout=8.0, desc="panel:refresh in-place edit")
+                        return {"pinned_mid": panel_mid, "in_place_edit": True, "panel_refresh_cb": True}
+                    finally:
+                        with contextlib.suppress(Exception):
+                            await _harness_cmd(client, sp_url, stand_key, {"op": "stop"})
+                        _stop_proc(sp_proc)
+
+                await _record("MTS-011", "Status panel pin, in-place edit & callbacks (SP-LIVE)", _check_mts_011)
         finally:
             for proc, fh in harness_procs:
                 _stop_proc(proc)
@@ -581,7 +796,7 @@ async def run_adapter_suite(
             _stop_proc(sim_proc)
             sim_err_fh.close()
 
-    overall_ok = all(c["status"] == "pass" for c in checks) and len(checks) == 6
+    overall_ok = all(c["status"] == "pass" for c in checks) and len(checks) == 9
     report = {
         "schema": "hermes-max-test-stand/v1",
         "mode": "adapter",

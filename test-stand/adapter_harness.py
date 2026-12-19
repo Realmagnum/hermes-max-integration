@@ -16,7 +16,9 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from aiohttp import web
@@ -101,6 +103,35 @@ async def _run(args: argparse.Namespace) -> int:
         if op == "send_image_file":
             res = await inst.send_image_file(payload["chat_id"], payload["path"], caption=payload.get("caption"))
             return web.json_response({"success": res.success, "message_id": res.message_id, "error": res.error})
+        if op == "send_voice":
+            res = await inst.send_voice(payload["chat_id"], payload["path"], caption=payload.get("caption"))
+            return web.json_response({"success": res.success, "message_id": res.message_id, "error": res.error})
+        if op == "send_exec_approval":
+            import tools.approval as approval_mod
+
+            sk = str(payload["session_key"])
+            entry = SimpleNamespace(event=threading.Event(), result=None, reason=None)
+            with approval_mod._lock:
+                approval_mod._gateway_queues.setdefault(sk, []).append(entry)
+            prompt = SimpleNamespace(
+                chat_id=payload["chat_id"],
+                text=payload.get("text", "Approve command `echo hi`?"),
+                session_key=sk,
+                actions=[("Allow once", "once", "primary"), ("Deny", "deny", "danger")],
+                choices=["once", "deny"],
+                metadata={"user_id": str(payload["owner_user_id"])},
+            )
+            res = await inst._send_exec_approval_prompt(prompt)
+            return web.json_response({"success": res.success, "message_id": res.message_id, "error": res.error})
+        if op == "ensure_status_panel":
+            ok = await inst.ensure_status_panel(
+                payload["chat_id"],
+                force=bool(payload.get("force", True)),
+                repin=bool(payload.get("repin", False)),
+                explicit=bool(payload.get("explicit", True)),
+            )
+            entry = inst._status_panels.get(payload["chat_id"])
+            return web.json_response({"ok": ok, "entry": entry})
         if op == "set_max_table_image":
             inst._table_as_image = bool(payload["value"])
             return web.json_response({"ok": True})
