@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from max.media_caption import media_caption, transform_max_media_output
+from max.media_caption import media_caption, promote_bare_media_paths, transform_max_media_output
 
 import adapter
 
@@ -41,6 +41,53 @@ def test_transform_keeps_media_descriptors_and_is_idempotent():
     assert files == original_files
     assert text.strip() == "report.pdf"
     assert transform_max_media_output(transformed, "max") is None
+
+
+@pytest.mark.parametrize("template,expected", [
+    ("{path}", "MEDIA:{path}"),
+    ("Вот скриншот:\n{path}", "Вот скриншот:\nMEDIA:{path}"),
+    ("Посмотри {path} и скажи", "Посмотри {path} и скажи"),
+    ("`{path}`", "`{path}`"),
+    ("{path}\nвторая строка", "MEDIA:{path}\nвторая строка"),
+])
+def test_promote_rewrites_only_a_lone_media_line(tmp_path, template, expected):
+    """Only a path that is alone on its line becomes a MEDIA: marker."""
+    path = str(tmp_path / "photo.jpg")
+    path_file = tmp_path / "photo.jpg"
+    path_file.write_bytes(b"fixture")
+    assert promote_bare_media_paths(template.format(path=path)) == expected.format(path=path)
+
+
+def test_promote_ignores_non_media_extension_and_empty(tmp_path):
+    odd = tmp_path / "archive.bin"
+    odd.write_bytes(b"fixture")
+    assert promote_bare_media_paths(str(odd)) == str(odd)
+    assert promote_bare_media_paths("") == ""
+
+
+def test_transform_promotes_bare_media_path(tmp_path):
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(b"fixture")
+    assert promote_bare_media_paths(str(path)) == f"MEDIA:{path}"
+    # Core attaches the file and the promoted marker carries the caption.
+    assert transform_max_media_output(str(path), "max") == f"photo.jpg\nMEDIA:{path}"
+    # Other platforms never see the rewrite.
+    assert transform_max_media_output(str(path), "telegram") is None
+
+
+def test_transform_returns_promoted_text_alongside_prose(tmp_path):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"fixture")
+    transformed = transform_max_media_output(f"Вот скриншот:\n{path}", "max")
+    assert transformed == f"Вот скриншот:\nMEDIA:{path}"
+    # Idempotent: the tag is already there, so nothing is rewritten a second time.
+    assert transform_max_media_output(transformed, "max") is None
+
+
+def test_transform_ignores_missing_bare_path(tmp_path):
+    missing = tmp_path / "gone.jpg"
+    assert promote_bare_media_paths(str(missing)) == str(missing)
+    assert transform_max_media_output(str(missing), "max") is None
 
 
 def test_real_plugin_registration_exposes_output_hook(monkeypatch, tmp_path):
